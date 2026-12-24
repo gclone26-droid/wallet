@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+  <title>Wallet</title>
+  <meta name="description" content="Track your spending and fixed monthly commitments." />
+  <meta name="theme-color" content="#f4f6f5" media="(prefers-color-scheme: light)" />
+  <meta name="theme-color" content="#0f1312" media="(prefers-color-scheme: dark)" />
+
+  <link rel="manifest" href="manifest.webmanifest" />
+  <link rel="icon" href="icons/icon.svg" type="image/svg+xml" />
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="Wallet" />
+
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <main class="app">
+    <header class="top">
+      <h1 id="pageTitle">Wallet</h1>
+      <button class="install" id="installBtn" hidden>Install</button>
+    </header>
+
+    <div class="month-switch" id="monthSwitch">
+      <button id="prevMonth" aria-label="Previous month">‹</button>
+      <button id="monthLabel" class="month-label" aria-label="Go to this month"></button>
+      <button id="nextMonth" aria-label="Next month">›</button>
+    </div>
+
+    <section id="view" aria-live="polite"></section>
+  </main>
+
+  <nav class="tabbar" aria-label="Sections">
+    <button data-tab="home" aria-current="page">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M12 3 2 11h3v9h6v-6h2v6h6v-9h3z"/></svg><span>Home</span>
+    </button>
+    <button data-tab="tx">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M4 5h16v2H4zm0 6h16v2H4zm0 6h10v2H4z"/></svg><span>Spending</span>
+    </button>
+    <button class="fab" id="fab" type="button" aria-label="Add">
+    <svg viewBox="0 0 24 24" width="28" height="28" aria-hidden="true"><path fill="currentColor" d="M11 5h2v6h6v2h-6v6h-2v-6H5v-2h6z"/></svg>
+  </button>
+    <button data-tab="fixed">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M7 2v2H5a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2V2h-2v2H9V2zm-2 8h14v10H5zm2 3v2h2v-2zm4 0v2h2v-2zm4 0v2h2v-2z"/></svg><span>Commitments</span>
+    </button>
+    <button data-tab="settings">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M19.4 13a7.5 7.5 0 0 0 0-2l2.1-1.6-2-3.4-2.5 1a7.6 7.6 0 0 0-1.7-1L15 3.3h-4l-.4 2.7a7.6 7.6 0 0 0-1.7 1l-2.5-1-2 3.4L6.6 11a7.5 7.5 0 0 0 0 2l-2.1 1.6 2 3.4 2.5-1c.5.4 1.1.7 1.7 1l.4 2.7h4l.4-2.7c.6-.3 1.2-.6 1.7-1l2.5 1 2-3.4zM13 15.5a3.5 3.5 0 1 1 0-7 3.5 3.5 0 0 1 0 7z" transform="translate(-1 0)"/></svg><span>Settings</span>
+    </button>
+  </nav>
+
+  <div class="toast" id="toast" role="status" hidden>
+    <span id="toastText"></span>
+    <button id="toastUndo">Undo</button>
+  </div>
+
+  <!-- Add / edit a transaction -->
+  <div class="sheet-backdrop" id="txSheet" hidden>
+    <form class="sheet" id="txForm" role="dialog" aria-modal="true" aria-labelledby="txTitle" autocomplete="off">
+      <div class="sheet-head">
+        <h2 id="txTitle">Add</h2>
+        <div class="segmented" role="radiogroup" aria-label="Type">
+          <button type="button" data-type="expense" role="radio">Expense</button>
+          <button type="button" data-type="income" role="radio">Income</button>
+        </div>
+      </div>
+      <label class="amount-field">
+        <span class="cur" id="txCur"></span>
+        <input id="txAmount" inputmode="decimal" placeholder="0.00" aria-label="Amount" enterkeyhint="done" />
+      </label>
+      <div class="cat-grid" id="txCats" role="radiogroup" aria-label="Category"></div>
+      <div class="fields">
+        <label class="field"><span>Note</span><input id="txNote" type="text" maxlength="80" placeholder="e.g. Lunch with team" /></label>
+        <label class="field"><span>Date</span><input id="txDate" type="date" required /></label>
+      </div>
+      <p class="sheet-note" id="txLinked" hidden></p>
+      <button type="submit" class="btn primary">Save</button>
+      <button type="button" class="btn ghost danger" id="txDelete" hidden>Delete</button>
+      <button type="button" class="btn ghost" data-close>Cancel</button>
+    </form>
+  </div>
+
+  <!-- Add / edit a fixed commitment -->
+  <div class="sheet-backdrop" id="fixedSheet" hidden>
+    <form class="sheet" id="fixedForm" role="dialog" aria-modal="true" aria-labelledby="fixedTitle" autocomplete="off">
+      <div class="sheet-head"><h2 id="fixedTitle">New commitment</h2></div>
+      <div class="suggestions" id="fixedSuggest"></div>
+      <div class="fields">
+        <label class="field"><span>Name</span><input id="fxName" type="text" maxlength="40" placeholder="e.g. Car loan" required /></label>
+        <label class="field"><span>Amount</span><input id="fxAmount" inputmode="decimal" placeholder="0.00" required /></label>
+        <label class="field"><span>Category</span><select id="fxCat"></select></label>
+        <label class="field"><span>Repeats</span>
+          <select id="fxFreq"><option value="monthly">Every month</option><option value="yearly">Once a year</option></select>
+        </label>
+        <label class="field" id="fxMonthRow" hidden><span>Month</span><select id="fxMonth"></select></label>
+        <label class="field"><span>Due on</span><select id="fxDay"></select></label>
+        <label class="field"><span>Starts</span><input id="fxStart" type="month" required /></label>
+        <label class="field"><span>Ends</span><input id="fxEnd" type="month" /><button type="button" class="clear-field" data-clear="fxEnd" aria-label="No end date">✕</button></label>
+      </div>
+      <label class="check-row"><input type="checkbox" id="fxVariable" /> <span>Amount changes each month<br><small>e.g. electricity. You'll be asked for the amount when you pay.</small></span></label>
+      <button type="submit" class="btn primary">Save</button>
+      <button type="button" class="btn ghost danger" id="fxDelete" hidden>Delete commitment</button>
+      <button type="button" class="btn ghost" data-close>Cancel</button>
+    </form>
+  </div>
+
+  <!-- Pay a commitment with a different amount -->
+  <div class="sheet-backdrop" id="paySheet" hidden>
+    <form class="sheet" id="payForm" role="dialog" aria-modal="true" aria-labelledby="payTitle" autocomplete="off">
+      <div class="sheet-head"><h2 id="payTitle">Pay</h2></div>
+      <p class="sheet-note" id="payInfo"></p>
+      <label class="amount-field">
+        <span class="cur" id="payCur"></span>
+        <input id="payAmount" inputmode="decimal" placeholder="0.00" aria-label="Amount paid" />
+      </label>
+      <div class="fields"><label class="field"><span>Paid on</span><input id="payDate" type="date" required /></label></div>
+      <button type="submit" class="btn primary">Mark as paid</button>
+      <button type="button" class="btn ghost" data-close>Cancel</button>
+    </form>
+  </div>
+
+  <!-- Add / edit a category -->
+  <div class="sheet-backdrop" id="catSheet" hidden>
+    <form class="sheet" id="catForm" role="dialog" aria-modal="true" aria-labelledby="catTitle" autocomplete="off">
+      <div class="sheet-head"><h2 id="catTitle">New category</h2></div>
+      <div class="fields">
+        <label class="field"><span>Icon</span><input id="catEmoji" type="text" maxlength="4" placeholder="🙂" /></label>
+        <label class="field"><span>Name</span><input id="catName" type="text" maxlength="24" required /></label>
+        <label class="field"><span>For</span><select id="catType"><option value="expense">Expenses</option><option value="income">Income</option></select></label>
+      </div>
+      <button type="submit" class="btn primary">Save</button>
+      <button type="button" class="btn ghost danger" id="catDelete" hidden>Delete category</button>
+      <button type="button" class="btn ghost" data-close>Cancel</button>
+    </form>
+  </div>
+
+  <input type="file" id="fileCsv" accept=".csv,text/csv,text/plain" hidden />
+  <input type="file" id="fileJson" accept=".json,application/json" hidden />
+
+  <script src="app.js"></script>
+</body>
+</html>
