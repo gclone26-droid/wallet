@@ -19,6 +19,17 @@
   <link rel="stylesheet" href="styles.css" />
 </head>
 <body>
+  <script>try { if (localStorage.getItem('wallet.lock.v1')) document.documentElement.classList.add('is-locked'); } catch (e) {}</script>
+  <div class="lock" id="lock">
+    <div class="lock-box">
+      <img src="icons/icon.svg" alt="" width="84" height="84" />
+      <h1>Wallet is locked</h1>
+      <p>Use Face ID, your fingerprint or your phone's passcode to open it.</p>
+      <button class="btn primary" id="unlockBtn" type="button">🔓 Unlock</button>
+      <p class="lock-msg" id="lockMsg" role="alert"></p>
+      <button class="link" id="lockHelp" type="button">Can't unlock?</button>
+    </div>
+  </div>
   <main class="app">
     <header class="top">
       <h1 id="pageTitle">Wallet</h1>

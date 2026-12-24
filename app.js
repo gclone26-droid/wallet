@@ -292,6 +292,7 @@
   const TITLES = { home: 'Wallet', tx: 'Spending', fixed: 'Monthly plan', settings: 'Settings' };
 
   function render() {
+    if (locked) { view.innerHTML = ''; return; }
     $('pageTitle').textContent = TITLES[tab];
     document.querySelectorAll('.tabbar button[data-tab]').forEach((b) => b.toggleAttribute('aria-current', b.dataset.tab === tab));
     $('monthSwitch').hidden = tab === 'settings';
@@ -576,6 +577,8 @@
         <p class="foot-note tight">If you get paid on e.g. the 26th, start the month on the 26th so each month runs from payday to payday.</p>
       </section>
 
+      ${securityCard()}
+
       <section class="card">
         <header class="card-head"><h2>Accounts</h2><button class="link" id="addAcc">＋ Add</button></header>
         <div class="chips">${db.accounts.map((a) => `<button class="chip" data-acc="${a.id}">${esc(a.emoji)} ${esc(a.name)}</button>`).join('')}</div>
@@ -617,6 +620,7 @@
     });
     $('addCat').addEventListener('click', () => openCat(null));
     $('addAcc').addEventListener('click', () => openAcc(null));
+    bindSecurity();
     $('importCsv').addEventListener('click', () => $('fileCsv').click());
     $('exportCsv').addEventListener('click', exportCsv);
     $('backup').addEventListener('click', backup);
@@ -1159,9 +1163,141 @@
     } catch { alert('That file is not a Wallet backup.'); }
   });
 
+  // ---------- app lock (Face ID / fingerprint) ----------
+  // Uses a passkey on this phone: unlocking needs the phone's own Face ID, fingerprint or passcode.
+  // It hides the app behind a lock screen; the data itself stays on this phone as before.
+  const LOCK_KEY = 'wallet.lock.v1';
+  const lockCfg = () => { try { return JSON.parse(localStorage.getItem(LOCK_KEY)); } catch { return null; } };
+  const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  const unb64u = (str) => Uint8Array.from(atob(str.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+  const rnd = (n) => crypto.getRandomValues(new Uint8Array(n));
+  let locked = false, unlocking = false, hiddenAt = 0, bioOK = null;
+  (async () => {
+    try { bioOK = !!(window.PublicKeyCredential && await PublicKeyCredential.isUserVerifyingPlatformAuthenticatorAvailable()); }
+    catch { bioOK = false; }
+    if (tab === 'settings') render();
+  })();
+
+  async function enrolLock() {
+    const cred = await navigator.credentials.create({ publicKey: {
+      challenge: rnd(32),
+      rp: { name: 'Wallet' },
+      user: { id: rnd(16), name: 'Wallet app lock', displayName: 'Wallet app lock' },
+      pubKeyCredParams: [{ type: 'public-key', alg: -7 }, { type: 'public-key', alg: -257 }],
+      authenticatorSelection: { authenticatorAttachment: 'platform', userVerification: 'required', residentKey: 'preferred' },
+      attestation: 'none', timeout: 60000,
+    } });
+    return b64u(cred.rawId);
+  }
+  async function verifyLock(credId) {
+    const challenge = rnd(32);
+    const a = await navigator.credentials.get({ publicKey: {
+      challenge, allowCredentials: [{ type: 'public-key', id: unb64u(credId) }], userVerification: 'required', timeout: 60000,
+    } });
+    if (!a || b64u(a.rawId) !== credId) throw new Error('Unknown key');
+    const client = JSON.parse(new TextDecoder().decode(a.response.clientDataJSON));
+    if (client.type !== 'webauthn.get' || client.challenge !== b64u(challenge)) throw new Error('Bad response');
+    // Flag 0x04 = the phone checked the person (Face ID / fingerprint / passcode).
+    if (!(new Uint8Array(a.response.authenticatorData)[32] & 0x04)) throw new Error('Not verified');
+  }
+
+  function lockNow() {
+    if (!lockCfg()) return;
+    locked = true;
+    sheets.forEach((sh) => { sh.hidden = true; });
+    document.body.classList.remove('sheet-open');
+    $('toast').hidden = true;
+    document.documentElement.classList.add('is-locked');
+    $('lockMsg').textContent = '';
+    view.innerHTML = '';
+  }
+  async function unlock(manual) {
+    const cfg = lockCfg();
+    if (!cfg) { locked = false; document.documentElement.classList.remove('is-locked'); return render(); }
+    if (unlocking) return;
+    unlocking = true;
+    $('lockMsg').textContent = '';
+    try {
+      await verifyLock(cfg.id);
+      locked = false;
+      document.documentElement.classList.remove('is-locked', 'privacy');
+      render();
+    } catch (e) {
+      // An automatic prompt can be refused by the phone until the screen is tapped; stay quiet then.
+      if (manual) $('lockMsg').textContent = e && e.name === 'NotAllowedError' ? 'Not unlocked. Tap Unlock to try again.' : `Couldn't unlock (${e && e.message ? e.message : 'error'}).`;
+    } finally { unlocking = false; }
+  }
+  $('unlockBtn').addEventListener('click', () => unlock(true));
+  $('lockHelp').addEventListener('click', () => {
+    if (!confirm('Can\'t unlock?\n\nThe only way in is to erase all Wallet data on this phone. You can then load your backup file again (Settings → Restore from backup).\n\nErase now?')) return;
+    if (!confirm('Really erase all Wallet data on this phone?')) return;
+    localStorage.removeItem(KEY); localStorage.removeItem(LOCK_KEY); location.reload();
+  });
+
+  function securityCard() {
+    const cfg = lockCfg();
+    if (cfg) {
+      const after = cfg.after ?? 60;
+      return `<section class="card">
+        <header class="card-head"><h2>Security</h2><button class="link" id="lockNowBtn">Lock now</button></header>
+        <div class="fields">
+          <div class="field"><span>App lock</span><b class="on-label">🔒 On</b></div>
+          <label class="field"><span>Lock when I leave for</span><select id="lockAfter">
+            ${[[0, 'Any time (lock at once)'], [60, '1 minute'], [300, '5 minutes'], [900, '15 minutes']]
+              .map(([v, l]) => `<option value="${v}" ${v === after ? 'selected' : ''}>${l}</option>`).join('')}
+          </select></label>
+        </div>
+        <button class="btn ghost danger" id="lockOff">Turn off app lock</button>
+      </section>`;
+    }
+    return `<section class="card">
+      <header class="card-head"><h2>Security</h2></header>
+      <p class="empty-text">Lock Wallet with your phone's <b>Face ID or fingerprint</b>. Anyone who picks up your phone can't open it without you.</p>
+      ${bioOK === false ? '<p class="foot-note tight">This phone or browser doesn\'t offer Face ID / fingerprint to apps. Open Wallet from the home screen on an up-to-date phone, with Face ID or a fingerprint set up in the phone\'s settings.</p>'
+        : '<button class="btn secondary" id="lockOn">🔒 Turn on app lock</button>'}
+    </section>`;
+  }
+  function bindSecurity() {
+    const on = $('lockOn'), off = $('lockOff'), after = $('lockAfter'), now = $('lockNowBtn');
+    if (on) on.addEventListener('click', async () => {
+      try {
+        const id = await enrolLock();
+        await verifyLock(id); // make sure unlocking really works before turning the lock on
+        localStorage.setItem(LOCK_KEY, JSON.stringify({ id, after: 60, created: Date.now() }));
+        render(); showToast('App lock is on 🔒');
+      } catch (e) {
+        if (e && e.name === 'NotAllowedError') showToast('App lock not turned on');
+        else alert(`Couldn't turn on the app lock: ${e && e.message ? e.message : e}`);
+      }
+    });
+    if (off) off.addEventListener('click', async () => {
+      try { await verifyLock(lockCfg().id); } catch { return showToast('Not confirmed, app lock stays on'); }
+      localStorage.removeItem(LOCK_KEY); render(); showToast('App lock turned off');
+    });
+    if (after) after.addEventListener('change', () => {
+      const cfg = lockCfg(); cfg.after = Number(after.value); localStorage.setItem(LOCK_KEY, JSON.stringify(cfg));
+      showToast('Saved');
+    });
+    if (now) now.addEventListener('click', lockNow);
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    const cfg = lockCfg();
+    if (!cfg || unlocking) return;
+    if (document.hidden) {
+      hiddenAt = Date.now();
+      if (!(cfg.after > 0)) lockNow();
+      else document.documentElement.classList.add('privacy'); // blur in the app switcher
+    } else {
+      document.documentElement.classList.remove('privacy');
+      if (!locked && cfg.after > 0 && Date.now() - hiddenAt >= cfg.after * 1000) lockNow();
+      if (locked) unlock(false);
+    }
+  });
+
   // ---------- misc ----------
   window.addEventListener('storage', (e) => { if (e.key === KEY) { db = load(); setupFormat(); month = thisMonth(); render(); } });
-  document.addEventListener('visibilitychange', () => { if (!document.hidden && document.body.classList.contains('sheet-open') === false) render(); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden && !locked && document.body.classList.contains('sheet-open') === false) render(); });
 
   let deferredPrompt = null;
   window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); deferredPrompt = e; $('installBtn').hidden = false; });
@@ -1173,5 +1309,6 @@
 
   if ('serviceWorker' in navigator) window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(console.error));
 
+  if (lockCfg()) { lockNow(); unlock(false); } else document.documentElement.classList.remove('is-locked');
   render();
 })();
