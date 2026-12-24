@@ -496,7 +496,7 @@
     $('restore').addEventListener('click', () => $('fileJson').click());
     $('eraseAll').addEventListener('click', () => {
       if (!confirm('Erase ALL data in this app? This cannot be undone (unless you have a backup).')) return;
-      db = fresh(); save(); setupFormat(); render(); showToast('All data erased');
+      db = fresh(); save(); setupFormat(); month = thisMonth(); render(); showToast('All data erased');
     });
   }
 
@@ -532,7 +532,7 @@
   }
   $('toastUndo').addEventListener('click', () => { const u = undoFn; $('toast').hidden = true; undoFn = null; if (u) { u(); save(); render(); } });
   const snapshot = () => JSON.stringify(db);
-  const restoreSnap = (s) => () => { db = JSON.parse(s); setupFormat(); };
+  const restoreSnap = (s) => () => { const keep = month; db = JSON.parse(s); setupFormat(); month = keep; };
 
   // ---------- sheets ----------
   const sheets = ['txSheet', 'fixedSheet', 'paySheet', 'catSheet'].map($);
@@ -874,13 +874,13 @@
       if (!Array.isArray(d.tx) || !Array.isArray(d.fixed) || !Array.isArray(d.cats)) throw new Error('bad');
       if (!confirm(`Replace everything in the app with this backup (${d.tx.length} entries, ${d.fixed.length} commitments)?`)) return;
       const snap = snapshot();
-      db = d; save(); setupFormat(); render();
+      db = d; save(); setupFormat(); month = thisMonth(); render();
       showToast('Backup restored', restoreSnap(snap));
     } catch { alert('That file is not a Wallet backup.'); }
   });
 
   // ---------- misc ----------
-  window.addEventListener('storage', (e) => { if (e.key === KEY) { db = load(); setupFormat(); render(); } });
+  window.addEventListener('storage', (e) => { if (e.key === KEY) { db = load(); setupFormat(); month = thisMonth(); render(); } });
   document.addEventListener('visibilitychange', () => { if (!document.hidden && document.body.classList.contains('sheet-open') === false) render(); });
 
   let deferredPrompt = null;
