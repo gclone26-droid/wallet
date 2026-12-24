@@ -8,6 +8,7 @@ A simple phone app for tracking spending and **fixed monthly commitments**. Plai
   - "Amount changes each month" for bills like electricity: you're asked for the amount when you pay
 - **Budgets:** give any expense category a monthly limit (e.g. Groceries RM 1,000) and see spent / left, turning orange near the limit and red when over
 - **Monthly plan page:** like a budget spreadsheet: expected income, planned total (commitments + budgets), spent so far, balance, plus all commitments and budgets
+- **Amounts that change:** when a loan instalment goes up or down (e.g. after an OPR change), set the new amount from a chosen month; earlier months keep the old amount, and each commitment and budget shows its amount history
 - **Payday months:** set the month to start on e.g. the 26th so each month runs from payday to payday; optional expected monthly salary
 - **Home:** what's left this month (income − spent − commitments still to pay), unpaid commitments, spending by category, and a 6-month chart (fixed vs. other spending)
 - **Spending:** every expense and income per month, grouped by day, with search; tap to edit or delete

@@ -285,3 +285,15 @@ h1 { margin: 0; font-size: 32px; letter-spacing: -.02em; }
 .section-head span { order: 3; flex-basis: 100%; }
 .budget-row .title { white-space: normal; }
 .budget-row .bar-top { align-items: baseline; }
+
+/* amount changes over time */
+.field.highlight { background: var(--accent-soft); }
+.field.highlight > span { color: var(--accent-2); }
+.field > span { width: auto; min-width: 80px; }
+.history { background: var(--bg); border-radius: 14px; padding: 4px 14px 8px; }
+.history .group-lbl { margin: 8px 0 2px; }
+.hist-row { display: flex; align-items: center; gap: 10px; padding: 6px 0; font-size: 14px; }
+.hist-row + .hist-row { border-top: 1px solid var(--line); }
+.hist-row span { flex: 1; color: var(--muted); font-weight: 600; }
+.hist-row i { width: 24px; }
+.hist-row button { width: 24px; height: 24px; border-radius: 50%; border: 0; background: var(--line); color: var(--muted); font-size: 11px; padding: 0; }

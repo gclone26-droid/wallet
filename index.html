@@ -90,7 +90,8 @@
       <div class="suggestions" id="fixedSuggest"></div>
       <div class="fields">
         <label class="field"><span>Name</span><input id="fxName" type="text" maxlength="40" placeholder="e.g. Car loan" required /></label>
-        <label class="field"><span>Amount</span><input id="fxAmount" inputmode="decimal" placeholder="0.00" required /></label>
+        <label class="field"><span>Amount</span><input id="fxAmount" inputmode="decimal" placeholder="0.00" /></label>
+        <label class="field highlight" id="fxFromRow" hidden><span>New amount from</span><select id="fxFrom"></select></label>
         <label class="field"><span>Category</span><select id="fxCat"></select></label>
         <label class="field"><span>Repeats</span>
           <select id="fxFreq"><option value="monthly">Every month</option><option value="yearly">Once a year</option></select>
@@ -100,6 +101,8 @@
         <label class="field"><span>Starts</span><input id="fxStart" type="month" required /></label>
         <label class="field"><span>Ends</span><input id="fxEnd" type="month" /><button type="button" class="clear-field" data-clear="fxEnd" aria-label="No end date">✕</button></label>
       </div>
+      <div class="history" id="fxHistory" hidden></div>
+      <p class="sheet-note" id="fxPaid" hidden><span id="fxPaidText"></span> <button type="button" class="link" id="fxPaidEdit">Change this payment</button></p>
       <label class="check-row"><input type="checkbox" id="fxVariable" /> <span>Amount changes each month<br><small>e.g. electricity. You'll be asked for the amount when you pay.</small></span></label>
       <button type="submit" class="btn primary">Save</button>
       <button type="button" class="btn ghost danger" id="fxDelete" hidden>Delete commitment</button>
@@ -131,7 +134,9 @@
         <label class="field"><span>Name</span><input id="catName" type="text" maxlength="24" required /></label>
         <label class="field"><span>For</span><select id="catType"><option value="expense">Expenses</option><option value="income">Income</option></select></label>
         <label class="field" id="catBudgetRow"><span>Budget / month</span><input id="catBudget" inputmode="decimal" placeholder="no limit" /></label>
+        <label class="field highlight" id="catFromRow" hidden><span>New budget from</span><select id="catFrom"></select></label>
       </div>
+      <div class="history" id="catHistory" hidden></div>
       <button type="button" class="btn secondary" id="catSpend">＋ Add spending here</button>
       <button type="submit" class="btn primary">Save</button>
       <button type="button" class="btn ghost danger" id="catDelete" hidden>Delete category</button>
