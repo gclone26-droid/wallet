@@ -65,6 +65,7 @@
         <div class="segmented" role="radiogroup" aria-label="Type">
           <button type="button" data-type="expense" role="radio">Expense</button>
           <button type="button" data-type="income" role="radio">Income</button>
+          <button type="button" data-type="transfer" role="radio">Transfer</button>
         </div>
       </div>
       <label class="amount-field">
@@ -73,6 +74,8 @@
       </label>
       <div class="cat-grid" id="txCats" role="radiogroup" aria-label="Category"></div>
       <div class="fields">
+        <label class="field"><span id="txAccLbl">Paid from</span><select id="txAcc"></select></label>
+        <label class="field" id="txToRow" hidden><span>To</span><select id="txTo"></select></label>
         <label class="field"><span>Note</span><input id="txNote" type="text" maxlength="80" placeholder="e.g. Lunch with team" /></label>
         <label class="field"><span>Date</span><input id="txDate" type="date" required /></label>
       </div>
@@ -93,6 +96,7 @@
         <label class="field"><span>Amount</span><input id="fxAmount" inputmode="decimal" placeholder="0.00" /></label>
         <label class="field highlight" id="fxFromRow" hidden><span>New amount from</span><select id="fxFrom"></select></label>
         <label class="field"><span>Category</span><select id="fxCat"></select></label>
+        <label class="field"><span>Pay from</span><select id="fxAcc"></select></label>
         <label class="field"><span>Repeats</span>
           <select id="fxFreq"><option value="monthly">Every month</option><option value="yearly">Once a year</option></select>
         </label>
@@ -140,6 +144,30 @@
       <button type="button" class="btn secondary" id="catSpend">＋ Add spending here</button>
       <button type="submit" class="btn primary">Save</button>
       <button type="button" class="btn ghost danger" id="catDelete" hidden>Delete category</button>
+      <button type="button" class="btn ghost" data-close>Cancel</button>
+    </form>
+  </div>
+
+  <!-- Add / edit an account -->
+  <div class="sheet-backdrop" id="accSheet" hidden>
+    <form class="sheet" id="accForm" role="dialog" aria-modal="true" aria-labelledby="accTitle" autocomplete="off">
+      <div class="sheet-head"><h2 id="accTitle">Account</h2></div>
+      <div class="fields">
+        <label class="field"><span>Icon</span><input id="accEmoji" type="text" maxlength="4" placeholder="🏦" /></label>
+        <label class="field"><span>Name</span><input id="accName" type="text" maxlength="24" placeholder="e.g. Savings" required /></label>
+      </div>
+      <p class="group-lbl">Balance now</p>
+      <label class="amount-field">
+        <span class="cur" id="accCur"></span>
+        <input id="accBalance" inputmode="decimal" placeholder="not set" aria-label="Balance now" />
+      </label>
+      <p class="sheet-note">How much is in this account right now (check your bank app). After this, the app updates it as you add spending, income and transfers.</p>
+      <div class="btn-pair" id="accActions">
+        <button type="button" class="btn secondary" id="accTransfer">⇄ Transfer</button>
+        <button type="button" class="btn secondary" id="accSpending">See entries</button>
+      </div>
+      <button type="submit" class="btn primary">Save</button>
+      <button type="button" class="btn ghost danger" id="accDelete" hidden>Delete account</button>
       <button type="button" class="btn ghost" data-close>Cancel</button>
     </form>
   </div>

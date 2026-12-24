@@ -48,13 +48,21 @@
   const CURRENCIES = ['MYR', 'SGD', 'IDR', 'THB', 'PHP', 'VND', 'BND', 'USD', 'EUR', 'GBP', 'DKK', 'SEK', 'NOK', 'CHF', 'AUD', 'NZD', 'CAD', 'INR', 'PKR', 'BDT', 'JPY', 'KRW', 'CNY', 'HKD', 'AED', 'SAR'];
 
   // ---------- storage ----------
+  const DEFAULT_ACCOUNTS = [
+    ['main', 'Main account', '🏦'], ['personal', 'Personal account', '👛'], ['work', 'Working expenses', '💼'],
+  ].map(([id, name, emoji]) => ({ id, name, emoji, opening: null }));
+  // Older data has no accounts: everything belongs to the main account.
+  function withAccounts(d) {
+    if (!Array.isArray(d.accounts) || !d.accounts.length) d.accounts = DEFAULT_ACCOUNTS.map((a) => ({ ...a }));
+    return d;
+  }
   function fresh() {
-    return { v: 1, currency: guessCurrency(), cats: DEFAULT_CATS.map((c) => ({ ...c })), tx: [], fixed: [] };
+    return withAccounts({ v: 1, currency: guessCurrency(), cats: DEFAULT_CATS.map((c) => ({ ...c })), tx: [], fixed: [] });
   }
   function load() {
     try {
       const d = JSON.parse(localStorage.getItem(KEY));
-      if (d && Array.isArray(d.tx) && Array.isArray(d.fixed) && Array.isArray(d.cats)) return d;
+      if (d && Array.isArray(d.tx) && Array.isArray(d.fixed) && Array.isArray(d.cats)) return withAccounts(d);
     } catch {}
     return fresh();
   }
@@ -148,6 +156,27 @@
   // ---------- lookups ----------
   const cat = (id) => db.cats.find((c) => c.id === id) || { id, name: 'Other', emoji: '📦', type: 'expense' };
   const catsOf = (type) => db.cats.filter((c) => c.type === type);
+  const mainAcc = () => db.accounts[0].id;
+  const accOf = (t) => (t.acc && db.accounts.some((a) => a.id === t.acc) ? t.acc : mainAcc());
+  const acc = (id) => db.accounts.find((a) => a.id === id) || db.accounts[0];
+  // Money movement of all entries per account (without the starting balance).
+  function accountFlows() {
+    const b = {};
+    db.accounts.forEach((a) => { b[a.id] = 0; });
+    db.tx.forEach((t) => {
+      const a = accOf(t);
+      if (t.type === 'income') b[a] += t.amount;
+      else if (t.type === 'expense') b[a] -= t.amount;
+      else if (t.type === 'transfer') { b[a] -= t.amount; if (t.to in b) b[t.to] += t.amount; }
+    });
+    return b;
+  }
+  function balances() {
+    const f = accountFlows();
+    db.accounts.forEach((a) => { f[a.id] += a.opening || 0; });
+    return f;
+  }
+  const accOptions = (sel) => db.accounts.map((a) => `<option value="${a.id}" ${a.id === sel ? 'selected' : ''}>${esc(a.emoji)} ${esc(a.name)}</option>`).join('');
 
   // ---------- commitments ----------
   function isActive(f, mk) {
@@ -257,6 +286,7 @@
   let tab = 'home';
   let month = thisMonth();
   let search = '';
+  let accFilter = '';
 
   const view = $('view');
   const TITLES = { home: 'Wallet', tx: 'Spending', fixed: 'Monthly plan', settings: 'Settings' };
@@ -271,14 +301,32 @@
     ({ home: renderHome, tx: renderTx, fixed: renderFixed, settings: renderSettings })[tab]();
   }
 
-  const txRow = (t) => {
+  // `view` is the account filter on the Spending page ('' = all accounts).
+  const txRow = (t, view) => {
+    view = typeof view === 'string' ? view : '';
+    if (t.type === 'transfer') {
+      const a = acc(accOf(t)), b = acc(t.to);
+      const sign = view === a.id ? '−' : view === b.id ? '+' : '';
+      return `<button class="row tx-row" data-tx="${t.id}">
+        <span class="ic">⇄</span>
+        <span class="main"><span class="title">${esc(t.note || 'Transfer')}</span>
+          <span class="sub">${view === a.id ? `To ${esc(b.emoji)} ${esc(b.name)}` : view === b.id ? `From ${esc(a.emoji)} ${esc(a.name)}`
+            : `${esc(a.name)} → ${esc(b.name)}`}</span></span>
+        <span class="amt transfer">${sign}${esc(money(t.amount))}</span>
+      </button>`;
+    }
     const c = cat(t.cat);
     const title = t.note || c.name;
     const sign = t.type === 'income' ? '+' : '−';
+    const a = accOf(t);
+    const bits = [];
+    if (t.note) bits.push(esc(c.name));
+    if (!view && a !== mainAcc()) bits.push(`${esc(acc(a).emoji)} ${esc(acc(a).name)}`);
+    if (t.fid) bits.push('<span class="badge">Fixed</span>');
     return `<button class="row tx-row" data-tx="${t.id}">
       <span class="ic">${esc(c.emoji)}</span>
       <span class="main"><span class="title">${esc(title)}</span>
-        <span class="sub">${t.note ? esc(c.name) : ''}${t.fid ? `${t.note ? ' · ' : ''}<span class="badge">Fixed</span>` : ''}</span></span>
+        <span class="sub">${bits.join(' · ')}</span></span>
       <span class="amt ${t.type}">${sign}${esc(money(t.amount))}</span>
     </button>`;
   };
@@ -291,6 +339,7 @@
       const when = f.freq === 'yearly' ? `Yearly, ${monthName(`2000-${pad(f.month)}`, { month: 'short' })} ${f.day}` : `Monthly on the ${ordinal(f.day)}`;
       const left = remainingPayments(f, month);
       sub = `${when}${f.end ? ` · ${left} left, ends ${monthName(f.end, { month: 'short', year: 'numeric' })}` : ''}`;
+      if (f.acc && f.acc !== mainAcc() && db.accounts.some((a) => a.id === f.acc)) sub += ` · from ${acc(f.acc).name}`;
     }
     return `<div class="row fixed-row ${s.key}">
       <button class="row-hit" data-fixed="${f.id}" aria-label="Edit ${esc(f.name)}"></button>
@@ -315,6 +364,25 @@
         <span class="sub">${esc(note)}</span>
       </span>
     </button>`;
+  }
+
+  function accountsCard(t) {
+    const bal = balances();
+    const spentBy = {};
+    t.tx.filter((x) => x.type === 'expense').forEach((x) => { const a = accOf(x); spentBy[a] = (spentBy[a] || 0) + x.amount; });
+    const anySet = db.accounts.some((a) => a.opening != null);
+    const total = db.accounts.reduce((n, a) => n + (a.opening != null ? bal[a.id] : 0), 0);
+    return `<section class="card">
+      <header class="card-head"><h2>Accounts</h2><button class="link" data-transfer>⇄ Transfer</button></header>
+      <div class="rows">${db.accounts.map((a) => `<button class="row" data-acc="${a.id}">
+        <span class="ic">${esc(a.emoji)}</span>
+        <span class="main"><span class="title">${esc(a.name)}</span>
+          <span class="sub">${spentBy[a.id] ? `Spent ${esc(money(spentBy[a.id]))} ${month === thisMonth() ? 'this month' : 'that month'}` : 'No spending this month'}</span></span>
+        ${a.opening != null ? `<span class="amt ${bal[a.id] < 0 ? 'neg' : ''}">${esc(money(bal[a.id]))}</span>` : '<span class="pill upcoming">Set balance</span>'}
+      </button>`).join('')}</div>
+      ${anySet ? `<div class="fx-summary acc-total"><div>Total balance</div><div><b>${esc(money(total))}</b></div></div>`
+        : '<p class="foot-note tight">Tap an account to type in how much is in it now. After that the app keeps the balance up to date.</p>'}
+    </section>`;
   }
 
   function renderHome() {
@@ -351,6 +419,8 @@
         ${hasIncome ? (bud.list.length ? `<p class="hero-hint">Free money after budgets: <b>${esc(money(left - bud.left))}</b></p>` : '')
           : '<p class="hero-hint">Set your monthly salary in Settings (or add it as income) to see what\'s left after spending and commitments.</p>'}
       </section>
+
+      ${accountsCard(t)}
 
       <section class="card">
         <header class="card-head"><h2>Fixed commitments</h2><button class="link" data-go="fixed">See all</button></header>
@@ -397,31 +467,43 @@
 
       <section class="card">
         <header class="card-head"><h2>Recent</h2>${recent.length ? '<button class="link" data-go="tx">See all</button>' : ''}</header>
-        ${recent.length ? `<div class="rows">${recent.map(txRow).join('')}</div>` : '<p class="empty-text">Nothing recorded this month yet.</p>'}
+        ${recent.length ? `<div class="rows">${recent.map((x) => txRow(x)).join('')}</div>` : '<p class="empty-text">Nothing recorded this month yet.</p>'}
       </section>`;
   }
 
   function renderTx() {
     const t = monthTotals(month);
+    if (accFilter && !db.accounts.some((a) => a.id === accFilter)) accFilter = '';
     const q = search.trim().toLowerCase();
-    const list = t.tx.filter((x) => !q || `${x.note} ${cat(x.cat).name}`.toLowerCase().includes(q))
+    const inAcc = (x) => !accFilter || accOf(x) === accFilter || (x.type === 'transfer' && x.to === accFilter);
+    const label = (x) => (x.type === 'transfer' ? `transfer ${acc(accOf(x)).name} ${acc(x.to).name}` : `${cat(x.cat).name} ${acc(accOf(x)).name}`);
+    const shown = t.tx.filter(inAcc);
+    const list = shown.filter((x) => !q || `${x.note} ${label(x)}`.toLowerCase().includes(q))
       .sort((a, b) => b.date.localeCompare(a.date) || b.created - a.created);
+    const spent = shown.filter((x) => x.type === 'expense').reduce((n, x) => n + x.amount, 0);
+    const income = shown.filter((x) => x.type === 'income').reduce((n, x) => n + x.amount, 0);
     const groups = [];
     list.forEach((x) => {
       const g = groups[groups.length - 1];
       if (g && g.date === x.date) g.items.push(x); else groups.push({ date: x.date, items: [x] });
     });
     view.innerHTML = `
+      <div class="chips acc-filter" role="group" aria-label="Account">
+        <button class="chip" data-accfilter="" aria-pressed="${!accFilter}">All accounts</button>
+        ${db.accounts.map((a) => `<button class="chip" data-accfilter="${a.id}" aria-pressed="${accFilter === a.id}">${esc(a.emoji)} ${esc(a.name)}</button>`).join('')}
+      </div>
       <div class="stat-row">
-        <div class="stat"><span>Spent</span><b>${esc(money(t.spent))}</b></div>
-        <div class="stat"><span>Income</span><b class="income">${esc(money(t.income))}</b></div>
+        <div class="stat"><span>Spent</span><b>${esc(money(spent))}</b></div>
+        <div class="stat"><span>Income</span><b class="income">${esc(money(income))}</b></div>
       </div>
       <input class="search" id="search" type="search" placeholder="Search notes or categories" value="${esc(search)}" aria-label="Search" />
       <div id="txList">${groups.length ? groups.map((g) => {
         const net = g.items.reduce((n, x) => n + (x.type === 'expense' ? x.amount : 0), 0);
         return `<h3 class="day-head"><span>${esc(dayLabel(g.date))}</span><span>${net ? '−' + esc(money(net)) : ''}</span></h3>
-          <div class="card rows">${g.items.map(txRow).join('')}</div>`;
+          <div class="card rows">${g.items.map((x) => txRow(x, accFilter)).join('')}</div>`;
       }).join('') : `<p class="empty-text center">${q ? 'Nothing matches your search.' : 'Nothing recorded this month.<br>Tap ＋ to add an expense or income.'}</p>`}</div>`;
+    const on = view.querySelector('.acc-filter [aria-pressed="true"]');
+    if (on && accFilter) on.parentNode.scrollLeft = on.offsetLeft - 16;
     const s = $('search');
     s.addEventListener('input', () => {
       search = s.value;
@@ -495,6 +577,11 @@
       </section>
 
       <section class="card">
+        <header class="card-head"><h2>Accounts</h2><button class="link" id="addAcc">＋ Add</button></header>
+        <div class="chips">${db.accounts.map((a) => `<button class="chip" data-acc="${a.id}">${esc(a.emoji)} ${esc(a.name)}</button>`).join('')}</div>
+      </section>
+
+      <section class="card">
         <header class="card-head"><h2>Categories</h2><button class="link" id="addCat">＋ Add</button></header>
         <p class="group-lbl">Expenses</p>
         <div class="chips">${catsOf('expense').map((c) => `<button class="chip" data-cat="${c.id}">${esc(c.emoji)} ${esc(c.name)}${budgetAmount(c, thisMonth()) ? ` <small>· ${esc(money(budgetAmount(c, thisMonth())))}</small>` : ''}</button>`).join('')}</div>
@@ -529,6 +616,7 @@
       showToast(db.startDay === 1 ? 'Months now follow the calendar' : `Months now start on the ${ordinal(db.startDay)}`);
     });
     $('addCat').addEventListener('click', () => openCat(null));
+    $('addAcc').addEventListener('click', () => openAcc(null));
     $('importCsv').addEventListener('click', () => $('fileCsv').click());
     $('exportCsv').addEventListener('click', exportCsv);
     $('backup').addEventListener('click', backup);
@@ -541,7 +629,7 @@
 
   // ---------- global clicks ----------
   document.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-tx],[data-fixed],[data-pay],[data-go],[data-month],[data-add-fixed],[data-cat],[data-budget]');
+    const el = e.target.closest('[data-tx],[data-fixed],[data-pay],[data-go],[data-month],[data-add-fixed],[data-cat],[data-budget],[data-acc],[data-accfilter],[data-transfer]');
     if (!el || el.closest('.sheet')) return;
     if (el.dataset.pay) return togglePaid(el.dataset.pay);
     if (el.dataset.tx) return openTx(el.dataset.tx);
@@ -551,6 +639,9 @@
     if ('addFixed' in el.dataset) return openFixed(null);
     if (el.dataset.cat) return openCat(el.dataset.cat);
     if (el.dataset.budget) return openCat(el.dataset.budget, true);
+    if (el.dataset.acc) return openAcc(el.dataset.acc);
+    if ('accfilter' in el.dataset) { accFilter = el.dataset.accfilter; return renderTx(); }
+    if ('transfer' in el.dataset) return openTx(null, null, { transfer: true });
   });
   function setTab(t) { tab = t; search = ''; render(); window.scrollTo(0, 0); }
   document.querySelectorAll('.tabbar button[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
@@ -574,7 +665,7 @@
   const restoreSnap = (s) => () => { const keep = month; db = JSON.parse(s); setupFormat(); month = keep; };
 
   // ---------- sheets ----------
-  const sheets = ['txSheet', 'fixedSheet', 'paySheet', 'catSheet'].map($);
+  const sheets = ['txSheet', 'fixedSheet', 'paySheet', 'catSheet', 'accSheet'].map($);
   function openSheet(el) { el.hidden = false; document.body.classList.add('sheet-open'); }
   function closeSheet(el) {
     el.hidden = true;
@@ -588,6 +679,17 @@
 
   // Transaction sheet
   let txEditing = null, txType = 'expense', txCat = null;
+  function drawTxAccounts() {
+    const transfer = txType === 'transfer';
+    $('txCats').hidden = transfer;
+    $('txToRow').hidden = !transfer;
+    $('txAccLbl').textContent = transfer ? 'From' : txType === 'income' ? 'Into' : 'Paid from';
+    $('txNote').placeholder = transfer ? 'e.g. Pocket money' : txType === 'income' ? 'e.g. Salary December' : 'e.g. Lunch with team';
+    if (transfer && $('txTo').value === $('txAcc').value) {
+      const other = db.accounts.find((a) => a.id !== $('txAcc').value);
+      if (other) $('txTo').value = other.id;
+    }
+  }
   function defaultDateFor(mk) { return mk === thisMonth() ? todayISO() : periodStart(mk); }
   function drawTxCats() {
     const list = catsOf(txType);
@@ -595,13 +697,19 @@
     $('txCats').innerHTML = list.map((c) => `<button type="button" role="radio" aria-checked="${c.id === txCat}" data-pick="${c.id}">
       <span>${esc(c.emoji)}</span><small>${esc(c.name)}</small></button>`).join('');
     document.querySelectorAll('#txSheet .segmented button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.type === txType)));
+    drawTxAccounts();
   }
-  function openTx(id, presetCat) {
+  function openTx(id, presetCat, opts = {}) {
     const t = id && db.tx.find((x) => x.id === id);
     txEditing = t ? t.id : null;
-    txType = t ? t.type : presetCat ? cat(presetCat).type : 'expense';
+    txType = t ? t.type : opts.transfer ? 'transfer' : presetCat ? cat(presetCat).type : 'expense';
     txCat = t ? t.cat : presetCat || null;
-    $('txTitle').textContent = t ? 'Edit' : 'Add';
+    const from = t ? accOf(t) : opts.acc || (tab === 'tx' && accFilter) || mainAcc();
+    $('txAcc').innerHTML = accOptions(from);
+    $('txTo').innerHTML = accOptions(t && t.to ? t.to : (db.accounts.find((a) => a.id !== from) || db.accounts[0]).id);
+    // A commitment payment can't be turned into a transfer.
+    document.querySelector('#txSheet [data-type=transfer]').hidden = !!(t && t.fid) || db.accounts.length < 2;
+    $('txTitle').textContent = t ? 'Edit' : txType === 'transfer' ? 'Transfer' : 'Add';
     $('txCur').textContent = currencySymbol();
     $('txAmount').value = t ? centsToInput(t.amount) : '';
     $('txNote').value = t ? t.note : '';
@@ -615,18 +723,28 @@
     if (!t) setTimeout(() => $('txAmount').focus(), 60);
   }
   document.querySelectorAll('#txSheet .segmented button').forEach((b) => b.addEventListener('click', () => { txType = b.dataset.type; drawTxCats(); }));
+  $('txAcc').addEventListener('change', drawTxAccounts);
   $('txCats').addEventListener('click', (e) => { const b = e.target.closest('[data-pick]'); if (b) { txCat = b.dataset.pick; drawTxCats(); } });
   $('txForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const amount = Math.abs(parseAmount($('txAmount').value));
     if (!amount) { $('txAmount').focus(); $('txAmount').classList.add('shake'); setTimeout(() => $('txAmount').classList.remove('shake'), 400); return; }
-    const data = { type: txType, amount, cat: txCat, note: $('txNote').value.trim(), date: $('txDate').value || todayISO() };
-    if (txEditing) Object.assign(db.tx.find((x) => x.id === txEditing), data);
-    else db.tx.push({ id: uid(), created: Date.now(), ...data });
+    const data = { type: txType, amount, cat: txCat, acc: $('txAcc').value, note: $('txNote').value.trim(), date: $('txDate').value || todayISO() };
+    if (txType === 'transfer') {
+      data.to = $('txTo').value;
+      delete data.cat;
+      if (data.to === data.acc) { alert('Pick two different accounts to move money between.'); return; }
+    }
+    if (txEditing) {
+      const t = db.tx.find((x) => x.id === txEditing);
+      if (txType !== 'transfer') delete t.to; else delete t.cat;
+      Object.assign(t, data);
+    } else db.tx.push({ id: uid(), created: Date.now(), ...data });
     save();
     if (!inPeriod(data.date, month)) month = periodOf(data.date);
     closeSheet($('txSheet')); render();
-    showToast(txEditing ? 'Saved' : `${txType === 'income' ? 'Income' : 'Expense'} added`);
+    showToast(txEditing ? 'Saved' : txType === 'transfer'
+      ? `Moved ${money(amount)} to ${acc(data.to).name}` : `${txType === 'income' ? 'Income' : 'Expense'} added`);
   });
   $('txDelete').addEventListener('click', () => {
     const snap = snapshot();
@@ -666,6 +784,7 @@
     $('fxPaid').hidden = !pay;
     if (pay) $('fxPaidText').textContent = `${periodName(month)}: paid ${money(pay.amount)} on ${shortDate(pay.date)}.`;
     $('fxCat').value = f ? f.cat : (db.cats.find((c) => c.id === 'bills') ? 'bills' : catsOf('expense')[0].id);
+    $('fxAcc').innerHTML = accOptions(f && f.acc ? accOf({ acc: f.acc }) : mainAcc());
     $('fxFreq').value = f ? f.freq : 'monthly';
     $('fxMonth').value = String(f ? f.month || 1 : Number(month.slice(5)));
     $('fxMonthRow').hidden = $('fxFreq').value !== 'yearly';
@@ -714,7 +833,7 @@
     let start = $('fxStart').value || month, end = $('fxEnd').value || '';
     if (end && end < start) end = start;
     const data = {
-      name: $('fxName').value.trim() || 'Commitment', cat: $('fxCat').value,
+      name: $('fxName').value.trim() || 'Commitment', cat: $('fxCat').value, acc: $('fxAcc').value,
       freq: $('fxFreq').value, month: Number($('fxMonth').value), day: Number($('fxDay').value),
       start, end, variable: $('fxVariable').checked,
     };
@@ -747,7 +866,7 @@
   // Paying this month's bill: today. Catching up on another month: that month's due date.
   function paidDateDefault(f) { return month === thisMonth() ? todayISO() : dueDate(f, month); }
   function recordPayment(f, amount, date) {
-    db.tx.push({ id: uid(), created: Date.now(), type: 'expense', amount, cat: f.cat, note: f.name, date, fid: f.id, forMonth: month });
+    db.tx.push({ id: uid(), created: Date.now(), type: 'expense', amount, cat: f.cat, acc: accOf(f), note: f.name, date, fid: f.id, forMonth: month });
   }
   function togglePaid(id) {
     const f = db.fixed.find((x) => x.id === id);
@@ -852,6 +971,56 @@
     showToast(`“${c.name}” deleted`, restoreSnap(snap));
   });
 
+  // Account sheet
+  let accEditing = null;
+  function openAcc(id) {
+    const a = id && db.accounts.find((x) => x.id === id);
+    accEditing = a ? a.id : null;
+    $('accTitle').textContent = a ? a.name : 'New account';
+    $('accEmoji').value = a ? a.emoji : '';
+    $('accName').value = a ? a.name : '';
+    $('accCur').textContent = currencySymbol();
+    $('accBalance').value = a && a.opening != null ? centsToInput(balances()[a.id]) || '0' : '';
+    $('accActions').hidden = !a;
+    $('accTransfer').hidden = db.accounts.length < 2;
+    $('accDelete').hidden = !a || db.accounts.length < 2;
+    openSheet($('accSheet'));
+    if (!a) setTimeout(() => $('accName').focus(), 60);
+  }
+  $('accForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const name = $('accName').value.trim();
+    if (!name) { $('accName').focus(); return; }
+    const emoji = $('accEmoji').value.trim() || '🏦';
+    const raw = $('accBalance').value.trim();
+    const entered = raw === '' ? null : parseAmount(raw);
+    if (raw !== '' && isNaN(entered)) { $('accBalance').focus(); return; }
+    let a = accEditing && db.accounts.find((x) => x.id === accEditing);
+    if (!a) { a = { id: uid(), name, emoji, opening: null }; db.accounts.push(a); }
+    Object.assign(a, { name, emoji });
+    // Store the starting balance so that, with all entries, the balance is what was typed.
+    a.opening = entered == null ? null : entered - (accountFlows()[a.id] || 0);
+    save(); closeSheet($('accSheet')); render();
+    showToast(accEditing ? 'Saved' : `“${name}” added`);
+  });
+  $('accTransfer').addEventListener('click', () => { const id = accEditing; closeSheet($('accSheet')); openTx(null, null, { transfer: true, acc: id }); });
+  $('accSpending').addEventListener('click', () => { accFilter = accEditing; closeSheet($('accSheet')); setTab('tx'); });
+  $('accDelete').addEventListener('click', () => {
+    const a = db.accounts.find((x) => x.id === accEditing);
+    if (!a || db.accounts.length < 2) return;
+    const to = db.accounts.find((x) => x.id !== a.id);
+    const n = db.tx.filter((t) => accOf(t) === a.id || t.to === a.id).length;
+    if (n && !confirm(`Delete “${a.name}”? Its ${n} entries will move to “${to.name}”.`)) return;
+    const snap = snapshot();
+    db.tx.forEach((t) => { if (accOf(t) === a.id) t.acc = to.id; if (t.to === a.id) t.to = to.id; });
+    db.tx = db.tx.filter((t) => !(t.type === 'transfer' && t.to === accOf(t)));
+    db.fixed.forEach((f) => { if (f.acc === a.id) f.acc = to.id; });
+    db.accounts = db.accounts.filter((x) => x.id !== a.id);
+    if (accFilter === a.id) accFilter = '';
+    save(); closeSheet($('accSheet')); render();
+    showToast(`“${a.name}” deleted`, restoreSnap(snap));
+  });
+
   // ---------- Excel (CSV) import / export ----------
   function download(name, text, type) {
     const a = document.createElement('a');
@@ -862,10 +1031,12 @@
   }
   const csvCell = (v) => { const s = String(v ?? ''); return /[",;\n\r]/.test(s) ? `"${s.replace(/"/g, '""')}"` : s; };
   function exportCsv() {
-    const rows = [['Date', 'Type', 'Category', 'Description', 'Amount', 'Currency', 'Commitment']];
+    const rows = [['Date', 'Type', 'Category', 'Description', 'Amount', 'Currency', 'Account', 'To account', 'Commitment']];
     db.tx.slice().sort((a, b) => a.date.localeCompare(b.date)).forEach((t) => {
       const f = t.fid && db.fixed.find((x) => x.id === t.fid);
-      rows.push([t.date, t.type === 'income' ? 'Income' : 'Expense', cat(t.cat).name, t.note, (t.amount / 100).toFixed(2), db.currency, f ? f.name : '']);
+      const type = t.type === 'income' ? 'Income' : t.type === 'transfer' ? 'Transfer' : 'Expense';
+      rows.push([t.date, type, t.type === 'transfer' ? '' : cat(t.cat).name, t.note, (t.amount / 100).toFixed(2), db.currency,
+        acc(accOf(t)).name, t.type === 'transfer' ? acc(t.to).name : '', f ? f.name : '']);
     });
     download(`wallet-${todayISO()}.csv`, '\ufeff' + rows.map((r) => r.map(csvCell).join(',')).join('\r\n'), 'text/csv;charset=utf-8');
     showToast(`Exported ${db.tx.length} entries`);
@@ -928,6 +1099,8 @@
     const iNote = find(/desc|note|item|detail|keterangan|perkara|name|title|memo|tekst|butiran|remark/);
     const iCat = find(/categ|kategori|kategorie|group/);
     const iType = find(/^type$|^jenis$|in\s*\/\s*out|income\s*\/\s*expense/);
+    const iAcc = find(/^account$|^akaun$|^bank$|^konto$/);
+    const accByName = (v) => { const n = String(v || '').trim().toLowerCase(); const a = n && db.accounts.find((x) => x.name.toLowerCase() === n); return a ? a.id : mainAcc(); };
     if (iDate < 0 || iAmt < 0) {
       return alert('Couldn\'t find the columns.\n\nThe first row of the file must be headings, with at least a "Date" column and an "Amount" column. "Description" and "Category" columns are used too if you have them.');
     }
@@ -939,6 +1112,7 @@
       const date = parseDateLoose(r[iDate]);
       let amount = parseAmount(r[iAmt]);
       if (!date || !amount) { skipped++; return; }
+      if (iType >= 0 && /transfer|pindah/i.test(String(r[iType] || ''))) { skipped++; return; }
       const typeCell = iType >= 0 ? String(r[iType] || '').toLowerCase() : '';
       const type = /income|masuk|pendapatan|gaji|^in$|indtægt/.test(typeCell) || (signed && amount > 0) ? 'income' : 'expense';
       amount = Math.abs(amount);
@@ -953,7 +1127,7 @@
       if (!db.cats.some((c) => c.id === catId) && !newCats.some((c) => c.id === catId)) {
         catId = (catsOf(type).find((c) => /other|lain/i.test(c.name)) || catsOf(type)[0]).id;
       }
-      added.push({ id: uid(), created: Date.now(), type, amount, cat: catId, note: iNote >= 0 ? String(r[iNote] || '').trim().slice(0, 80) : '', date });
+      added.push({ id: uid(), created: Date.now(), type, amount, cat: catId, acc: iAcc >= 0 ? accByName(r[iAcc]) : mainAcc(), note: iNote >= 0 ? String(r[iNote] || '').trim().slice(0, 80) : '', date });
     });
     if (!added.length) return alert(`No rows could be imported (${skipped} skipped). Check that the Date and Amount columns have values.`);
     const msg = `Import ${added.length} entries${skipped ? ` (${skipped} rows skipped)` : ''}${newCats.length ? ` and ${newCats.length} new categor${newCats.length === 1 ? 'y' : 'ies'}` : ''}?`;
@@ -980,7 +1154,7 @@
       if (!Array.isArray(d.tx) || !Array.isArray(d.fixed) || !Array.isArray(d.cats)) throw new Error('bad');
       if (!confirm(`Replace everything in the app with this backup (${d.tx.length} entries, ${d.fixed.length} commitments)?`)) return;
       const snap = snapshot();
-      db = d; save(); setupFormat(); month = thisMonth(); render();
+      db = withAccounts(d); save(); setupFormat(); month = thisMonth(); render();
       showToast('Backup restored', restoreSnap(snap));
     } catch { alert('That file is not a Wallet backup.'); }
   });
