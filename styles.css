@@ -257,3 +257,31 @@ h1 { margin: 0; font-size: 32px; letter-spacing: -.02em; }
 @media (prefers-color-scheme: dark) { .btn.secondary { color: var(--accent); } }
 .btn.ghost { background: transparent; color: var(--muted); padding: 8px; }
 .btn.ghost.danger { color: var(--danger); }
+
+/* budgets */
+.budget-row .main { gap: 5px; }
+.budget-row .bar-top { margin: 0; }
+.budget-row .bar-top b { white-space: nowrap; font-size: 14px; }
+.budget-row .bar-top small { color: var(--muted); font-weight: 600; }
+.budget-row .bar { display: block; }
+.budget-row .bar span { display: block; height: 100%; border-radius: inherit; background: var(--accent); }
+.budget-row.near .bar span { background: var(--warn); }
+.budget-row.over .bar span { background: var(--danger); }
+.budget-row.over .sub { color: var(--danger); font-weight: 600; }
+.budget-row.near .sub { color: var(--warn); font-weight: 600; }
+
+/* plan page */
+.section-head { display: flex; align-items: baseline; gap: 8px; margin: 20px 4px -4px; }
+.section-head h2 { margin: 0; font-size: 19px; }
+.section-head span { flex: 1; font-size: 13px; color: var(--muted); font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.summary-card span small { display: block; font-size: 12px; font-weight: 500; margin-top: 2px; }
+.summary-card b.neg { color: var(--danger); }
+.empty-text.pad { padding: 10px 14px; margin: 0; }
+.foot-note.tight { margin: 8px 2px 0; }
+.chip small { color: var(--muted); font-weight: 600; }
+.hero-hint b { font-size: 15px; }
+.section-head { flex-wrap: wrap; }
+.section-head h2 { flex: 1; }
+.section-head span { order: 3; flex-basis: 100%; }
+.budget-row .title { white-space: normal; }
+.budget-row .bar-top { align-items: baseline; }

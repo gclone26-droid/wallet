@@ -102,7 +102,22 @@
 
   // ---------- dates ----------
   const todayISO = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
-  const thisMonth = () => todayISO().slice(0, 7);
+  // A "month" in this app is a period that starts on db.startDay (1 = calendar month,
+  // 26 = from the 26th to the 25th of the next month, e.g. payday to payday).
+  // Periods are keyed by the YYYY-MM in which they start.
+  const startDay = () => Math.min(28, Math.max(1, Number(db.startDay) || 1));
+  const periodOf = (iso) => {
+    const mk = iso.slice(0, 7);
+    return Number(iso.slice(8, 10)) >= startDay() ? mk : addMonths(mk, -1);
+  };
+  const thisMonth = () => periodOf(todayISO());
+  const periodStart = (mk) => `${mk}-${pad(startDay())}`;
+  function periodEnd(mk) {
+    const next = addMonths(mk, 1);
+    if (startDay() === 1) return `${mk}-${pad(daysIn(mk))}`;
+    return `${next}-${pad(startDay() - 1)}`;
+  }
+  const inPeriod = (iso, mk) => iso >= periodStart(mk) && iso <= periodEnd(mk);
   const parseISO = (s) => { const [y, m, d] = s.split('-').map(Number); return new Date(y, m - 1, d || 1); };
   function addMonths(mk, n) {
     const [y, m] = mk.split('-').map(Number);
@@ -111,6 +126,14 @@
   }
   const monthDiff = (a, b) => { const [ay, am] = a.split('-').map(Number), [by, bm] = b.split('-').map(Number); return (by - ay) * 12 + (bm - am); };
   const monthName = (mk, opts = { month: 'long', year: 'numeric' }) => parseISO(mk + '-01').toLocaleDateString(undefined, opts);
+  // How a period is shown: "December 2026", or "26 Dec – 25 Jan" when months start on payday.
+  function periodName(mk, short) {
+    if (startDay() === 1) return short ? monthName(mk, { month: 'short' }) : monthName(mk);
+    const a = parseISO(periodStart(mk)), b = parseISO(periodEnd(mk));
+    if (short) return a.toLocaleDateString(undefined, { month: 'short' });
+    const f = (d, y) => d.toLocaleDateString(undefined, { day: 'numeric', month: 'short', ...(y ? { year: 'numeric' } : {}) });
+    return `${f(a)} – ${f(b, true)}`;
+  }
   const daysIn = (mk) => { const [y, m] = mk.split('-').map(Number); return new Date(y, m, 0).getDate(); };
   const ordinal = (n) => { const s = ['th', 'st', 'nd', 'rd'], v = n % 100; return n + (s[(v - 20) % 10] || s[v] || s[0]); };
   function dayLabel(iso) {
@@ -132,7 +155,10 @@
     if (f.end && mk > f.end) return false;
     return f.freq === 'yearly' ? Number(mk.slice(5)) === f.month : true;
   }
-  function dueDate(f, mk) { return `${mk}-${pad(Math.min(f.day, daysIn(mk)))}`; }
+  function dueDate(f, mk) {
+    const cm = f.day >= startDay() ? mk : addMonths(mk, 1);
+    return `${cm}-${pad(Math.min(f.day, daysIn(cm)))}`;
+  }
   const paymentFor = (f, mk) => db.tx.find((t) => t.fid === f.id && t.forMonth === mk);
   function remainingPayments(f, fromMk) {
     if (!f.end) return null;
@@ -156,12 +182,32 @@
     list.sort((a, b) => order[a.s.key] - order[b.s.key] || a.f.day - b.f.day);
     const total = list.reduce((n, x) => n + (x.s.pay ? x.s.pay.amount : x.f.amount), 0);
     const paid = list.filter((x) => x.s.pay).reduce((n, x) => n + x.s.pay.amount, 0);
-    return { list, total, paid, unpaid: total - paid, paidCount: list.filter((x) => x.s.pay).length };
+    const planned = list.reduce((n, x) => n + x.f.amount, 0);
+    return { list, total, paid, unpaid: total - paid, planned, paidCount: list.filter((x) => x.s.pay).length };
+  }
+
+  // ---------- budgets ----------
+  // A budget is a monthly limit on an expense category (e.g. Groceries RM 1,000).
+  const budgetCats = () => catsOf('expense').filter((c) => c.budget > 0);
+  function monthBudgets(tx) {
+    const spentBy = {};
+    tx.filter((t) => t.type === 'expense').forEach((t) => { spentBy[t.cat] = (spentBy[t.cat] || 0) + t.amount; });
+    const list = budgetCats().map((c) => ({ c, budget: c.budget, spent: spentBy[c.id] || 0 }));
+    const total = list.reduce((n, x) => n + x.budget, 0);
+    const spent = list.reduce((n, x) => n + x.spent, 0);
+    const left = list.reduce((n, x) => n + Math.max(0, x.budget - x.spent), 0);
+    return { list, total, spent, left };
+  }
+  // Income recorded this month, or else the expected monthly income from Settings.
+  function incomeFor(t) {
+    if (t.income > 0) return { amount: t.income, expected: false };
+    if (db.salary > 0) return { amount: db.salary, expected: true };
+    return null;
   }
 
   // ---------- month numbers ----------
   function monthTotals(mk) {
-    const tx = db.tx.filter((t) => t.date.startsWith(mk));
+    const tx = db.tx.filter((t) => inPeriod(t.date, mk));
     const income = tx.filter((t) => t.type === 'income').reduce((n, t) => n + t.amount, 0);
     const spent = tx.filter((t) => t.type === 'expense').reduce((n, t) => n + t.amount, 0);
     const fixedSpent = tx.filter((t) => t.type === 'expense' && t.fid).reduce((n, t) => n + t.amount, 0);
@@ -174,13 +220,13 @@
   let search = '';
 
   const view = $('view');
-  const TITLES = { home: 'Wallet', tx: 'Spending', fixed: 'Commitments', settings: 'Settings' };
+  const TITLES = { home: 'Wallet', tx: 'Spending', fixed: 'Monthly plan', settings: 'Settings' };
 
   function render() {
     $('pageTitle').textContent = TITLES[tab];
     document.querySelectorAll('.tabbar button[data-tab]').forEach((b) => b.toggleAttribute('aria-current', b.dataset.tab === tab));
     $('monthSwitch').hidden = tab === 'settings';
-    $('monthLabel').textContent = monthName(month);
+    $('monthLabel').textContent = periodName(month);
     $('monthLabel').classList.toggle('not-now', month !== thisMonth());
     $('fab').setAttribute('aria-label', tab === 'fixed' ? 'Add commitment' : 'Add expense or income');
     ({ home: renderHome, tx: renderTx, fixed: renderFixed, settings: renderSettings })[tab]();
@@ -213,16 +259,32 @@
       <span class="main"><span class="title">${esc(f.name)}</span>
         ${compact ? `<span class="sub wrap status">${esc(s.label)}</span>`
           : `<span class="sub wrap">${esc(sub)}</span><span><span class="pill ${s.key}">${esc(s.key === 'paid' ? `Paid ${shortDate(s.pay.date)}` : s.label)}</span></span>`}</span>
-      <span class="right"><span class="amt">${f.variable && !s.pay ? '≈ ' : ''}${esc(money(shown))}</span>
+      <span class="right"><span class="amt">${f.variable && !s.pay ? (shown ? '≈ ' + esc(money(shown)) : 'Varies') : esc(money(shown))}</span>
       <button class="pay-btn ${s.key === 'paid' ? 'is-paid' : ''}" data-pay="${f.id}" aria-label="${s.key === 'paid' ? 'Mark as not paid' : 'Mark as paid'}">${s.key === 'paid' ? '✓ Paid' : 'Pay'}</button></span>
     </div>`;
+  }
+
+  function budgetRow({ c, budget, spent }) {
+    const pct = budget ? spent / budget : 0;
+    const state = pct > 1 ? 'over' : pct >= 0.85 ? 'near' : 'ok';
+    const note = spent > budget ? `${money(spent - budget)} over budget` : `${money(budget - spent)} left`;
+    return `<button class="row budget-row ${state}" data-budget="${c.id}">
+      <span class="ic">${esc(c.emoji)}</span>
+      <span class="main">
+        <span class="bar-top"><span class="title">${esc(c.name)}</span><b>${esc(money(spent))} <small>/ ${esc(money(budget))}</small></b></span>
+        <span class="bar"><span style="width:${Math.min(100, pct * 100)}%"></span></span>
+        <span class="sub">${esc(note)}</span>
+      </span>
+    </button>`;
   }
 
   function renderHome() {
     const t = monthTotals(month);
     const fx = monthFixed(month);
-    const left = t.income - t.spent - fx.unpaid;
-    const hasIncome = t.income > 0;
+    const bud = monthBudgets(t.tx);
+    const inc = incomeFor(t);
+    const left = inc ? inc.amount - t.spent - fx.unpaid : 0;
+    const hasIncome = !!inc;
 
     // spending by category
     const byCat = {};
@@ -242,11 +304,13 @@
         <p class="hero-label">${hasIncome ? 'Left this month' : 'Spent this month'}</p>
         <p class="hero-value ${hasIncome && left < 0 ? 'neg' : ''}">${esc(money(hasIncome ? left : t.spent))}</p>
         <div class="hero-rows">
-          <div><span>Income</span><b>${esc(money(t.income))}</b></div>
+          <div><span>${inc && inc.expected ? 'Income (expected)' : 'Income'}</span><b>${esc(money(inc ? inc.amount : 0))}</b></div>
           <div><span>Spent</span><b>${esc(money(t.spent))}</b></div>
-          <div><span>Still to pay</span><b>${esc(money(fx.unpaid))}</b></div>
+          <div><span>Commitments to pay</span><b>${esc(money(fx.unpaid))}</b></div>
+          ${bud.list.length ? `<div><span>Budgets left to spend</span><b>${esc(money(bud.left))}</b></div>` : ''}
         </div>
-        ${hasIncome ? '' : '<p class="hero-hint">Add your salary as income to see what\'s left after spending and commitments.</p>'}
+        ${hasIncome ? (bud.list.length ? `<p class="hero-hint">Free money after budgets: <b>${esc(money(left - bud.left))}</b></p>` : '')
+          : '<p class="hero-hint">Set your monthly salary in Settings (or add it as income) to see what\'s left after spending and commitments.</p>'}
       </section>
 
       <section class="card">
@@ -258,10 +322,16 @@
           </div>
           <div class="meter"><div style="width:${fx.total ? (fx.paid / fx.total) * 100 : 0}%"></div></div>
           <div class="rows">${fx.list.filter((x) => !x.s.pay).map((x) => fixedRow(x, true)).join('') ||
-            `<p class="all-paid">All paid for ${esc(monthName(month, { month: 'long' }))} 🎉</p>`}</div>`
+            `<p class="all-paid">All paid for this month 🎉</p>`}</div>`
         : `<p class="empty-text">Add the payments you make every month (rent, loans, insurance, phone…) once, and they'll show up here every month so you can tick them off.</p>
            <button class="btn secondary" data-add-fixed>＋ Add a commitment</button>`}
       </section>
+
+      ${bud.list.length ? `<section class="card">
+        <header class="card-head"><h2>Budgets</h2><button class="link" data-go="fixed">See all</button></header>
+        <div class="fx-summary"><div>${esc(money(bud.spent))} of ${esc(money(bud.total))} spent</div><div>${esc(money(bud.left))} left</div></div>
+        <div class="rows">${bud.list.slice().sort((a, b) => b.spent / b.budget - a.spent / a.budget).slice(0, 5).map(budgetRow).join('')}</div>
+      </section>` : ''}
 
       <section class="card">
         <header class="card-head"><h2>Where the money went</h2></header>
@@ -276,12 +346,12 @@
       <section class="card">
         <header class="card-head"><h2>Last 6 months</h2><span class="legend"><i class="k-fixed"></i>Fixed <i class="k-other"></i>Other</span></header>
         <div class="trend">${trend.map((x) => `
-          <button class="trend-col ${x.mk === month ? 'sel' : ''}" data-month="${x.mk}" aria-label="${esc(monthName(x.mk))}: spent ${esc(money(x.spent))}">
+          <button class="trend-col ${x.mk === month ? 'sel' : ''}" data-month="${x.mk}" aria-label="${esc(periodName(x.mk))}: spent ${esc(money(x.spent))}">
             <span class="trend-val">${x.spent ? esc(moneyShort(x.spent)) : ''}</span>
             <span class="trend-bar" style="height:${(x.spent / maxTrend) * 100}%">
               <span class="seg-other" style="flex:${x.spent - x.fixedSpent}"></span><span class="seg-fixed" style="flex:${x.fixedSpent}"></span>
             </span>
-            <span class="trend-lbl">${esc(monthName(x.mk, { month: 'short' }))}</span>
+            <span class="trend-lbl">${esc(periodName(x.mk, true))}</span>
           </button>`).join('')}
         </div>
       </section>
@@ -323,31 +393,48 @@
   }
 
   function renderFixed() {
+    const t = monthTotals(month);
     const fx = monthFixed(month);
+    const bud = monthBudgets(t.tx);
+    const inc = incomeFor(t);
+    const planned = fx.planned + bud.total;
     const inactive = db.fixed.filter((f) => !isActive(f, month)).sort((a, b) => a.name.localeCompare(b.name));
-    const monthlyTotal = db.fixed.filter((f) => f.freq === 'monthly' && isActive(f, thisMonth())).reduce((n, f) => n + f.amount, 0);
     view.innerHTML = `
       <div class="summary-card">
-        <div><span>Due this month</span><b>${esc(money(fx.total))}</b></div>
-        <div><span>Paid</span><b class="income">${esc(money(fx.paid))}</b></div>
-        <div><span>Left to pay</span><b class="${fx.unpaid ? 'warn' : ''}">${esc(money(fx.unpaid))}</b></div>
-        <div class="meter"><div style="width:${fx.total ? (fx.paid / fx.total) * 100 : 0}%"></div></div>
+        ${inc ? `<div><span>${inc.expected ? 'Income (expected)' : 'Income'}</span><b class="income">${esc(money(inc.amount))}</b></div>` : ''}
+        <div><span>Planned<small>Commitments ${esc(money(fx.planned))} · Budgets ${esc(money(bud.total))}</small></span><b>${esc(money(planned))}</b></div>
+        <div><span>Spent so far</span><b>${esc(money(t.spent))}</b></div>
+        ${inc ? `<div><span>Balance now<small>After plan: ${esc(money(inc.amount - planned))}</small></span><b class="${inc.amount - t.spent < 0 ? 'neg' : ''}">${esc(money(inc.amount - t.spent))}</b></div>` : ''}
+      </div>
+
+      <div class="section-head">
+        <h2>Commitments</h2>
+        <span>${fx.list.length ? `${fx.paidCount}/${fx.list.length} paid · ${esc(money(fx.unpaid))} to pay` : ''}</span>
+        <button class="link" data-add-fixed>＋ Add</button>
       </div>
       ${db.fixed.length ? `
-        <div class="card rows">${fx.list.map((x) => fixedRow(x, false)).join('') || '<p class="empty-text">No commitments due this month.</p>'}</div>
-        ${inactive.length ? `<h3 class="day-head"><span>Not due this month</span></h3>
-          <div class="card rows dim">${inactive.map((f) => {
-            const c = cat(f.cat);
-            const why = f.end && month > f.end ? `Ended ${monthName(f.end, { month: 'short', year: 'numeric' })}`
-              : f.start && month < f.start ? `Starts ${monthName(f.start, { month: 'short', year: 'numeric' })}`
-              : `Yearly, every ${monthName(`2000-${pad(f.month)}`, { month: 'long' })}`;
-            return `<button class="row" data-fixed="${f.id}"><span class="ic">${esc(c.emoji)}</span>
-              <span class="main"><span class="title">${esc(f.name)}</span><span class="sub">${esc(why)}</span></span>
-              <span class="amt">${esc(money(f.amount))}</span></button>`;
-          }).join('')}</div>` : ''}
-        <p class="foot-note">Regular monthly commitments: <b>${esc(money(monthlyTotal))}</b> a month · ${esc(money(monthlyTotal * 12))} a year.</p>`
-      : `<div class="card"><p class="empty-text">Add the payments you make regularly: rent, loans, insurance, phone bill, subscriptions, money for parents…<br><br>They'll appear every month with a <b>Pay</b> button, so you always know what's paid and what's still coming.</p>
-          <button class="btn primary" data-add-fixed>＋ Add your first commitment</button></div>`}`;
+        <div class="card rows">${fx.list.map((x) => fixedRow(x, false)).join('') || '<p class="empty-text pad">No commitments due this month.</p>'}</div>`
+      : `<div class="card"><p class="empty-text">Payments you make every month, like loans, rent, the babysitter, school fees or the phone bill. Add them once and they appear every month with a <b>Pay</b> button.</p></div>`}
+
+      <div class="section-head">
+        <h2>Budgets</h2>
+        <span>${bud.list.length ? `${esc(money(bud.spent))} of ${esc(money(bud.total))}` : ''}</span>
+        <button class="link" id="addBudget">＋ Add</button>
+      </div>
+      ${bud.list.length ? `<div class="card rows">${bud.list.map(budgetRow).join('')}</div>`
+      : `<div class="card"><p class="empty-text">Money you spend bit by bit, like groceries, petrol or food at work. Give each one a monthly limit and see how much is left.</p></div>`}
+
+      ${inactive.length ? `<h3 class="day-head"><span>Not due this month</span></h3>
+        <div class="card rows dim">${inactive.map((f) => {
+          const c = cat(f.cat);
+          const why = f.end && month > f.end ? `Ended ${monthName(f.end, { month: 'short', year: 'numeric' })}`
+            : f.start && month < f.start ? `Starts ${monthName(f.start, { month: 'short', year: 'numeric' })}`
+            : `Yearly, every ${monthName(`2000-${pad(f.month)}`, { month: 'long' })}`;
+          return `<button class="row" data-fixed="${f.id}"><span class="ic">${esc(c.emoji)}</span>
+            <span class="main"><span class="title">${esc(f.name)}</span><span class="sub">${esc(why)}</span></span>
+            <span class="amt">${esc(money(f.amount))}</span></button>`;
+        }).join('')}</div>` : ''}`;
+    $('addBudget').addEventListener('click', () => openCat(null, true));
   }
 
   function renderSettings() {
@@ -355,16 +442,23 @@
     const curList = CURRENCIES.includes(db.currency) ? CURRENCIES : [db.currency, ...CURRENCIES];
     view.innerHTML = `
       <section class="card">
-        <header class="card-head"><h2>Currency</h2></header>
-        <div class="fields"><label class="field"><span>Currency</span><select id="setCurrency">
-          ${curList.map((c) => `<option value="${c}" ${c === db.currency ? 'selected' : ''}>${c}${names ? ' · ' + esc(names.of(c)) : ''}</option>`).join('')}
-        </select></label></div>
+        <header class="card-head"><h2>Money &amp; month</h2></header>
+        <div class="fields">
+          <label class="field"><span>Currency</span><select id="setCurrency">
+            ${curList.map((c) => `<option value="${c}" ${c === db.currency ? 'selected' : ''}>${c}${names ? ' · ' + esc(names.of(c)) : ''}</option>`).join('')}
+          </select></label>
+          <label class="field"><span>Salary / month</span><input id="setSalary" inputmode="decimal" placeholder="optional" value="${esc(centsToInput(db.salary || 0))}" /></label>
+          <label class="field"><span>Month starts</span><select id="setStart">
+            ${Array.from({ length: 28 }, (_, i) => i + 1).map((d) => `<option value="${d}" ${d === startDay() ? 'selected' : ''}>${d === 1 ? '1st (calendar month)' : `on the ${ordinal(d)}`}</option>`).join('')}
+          </select></label>
+        </div>
+        <p class="foot-note tight">If you get paid on e.g. the 26th, start the month on the 26th so each month runs from payday to payday.</p>
       </section>
 
       <section class="card">
         <header class="card-head"><h2>Categories</h2><button class="link" id="addCat">＋ Add</button></header>
         <p class="group-lbl">Expenses</p>
-        <div class="chips">${catsOf('expense').map((c) => `<button class="chip" data-cat="${c.id}">${esc(c.emoji)} ${esc(c.name)}</button>`).join('')}</div>
+        <div class="chips">${catsOf('expense').map((c) => `<button class="chip" data-cat="${c.id}">${esc(c.emoji)} ${esc(c.name)}${c.budget ? ` <small>· ${esc(money(c.budget))}</small>` : ''}</button>`).join('')}</div>
         <p class="group-lbl">Income</p>
         <div class="chips">${catsOf('income').map((c) => `<button class="chip" data-cat="${c.id}">${esc(c.emoji)} ${esc(c.name)}</button>`).join('')}</div>
       </section>
@@ -383,6 +477,18 @@
       ${isIOS && !isStandalone() ? '<p class="foot-note center">To install: tap <b>Share</b> then <b>Add to Home Screen</b>.</p>' : ''}`;
 
     $('setCurrency').addEventListener('change', (e) => { db.currency = e.target.value; save(); setupFormat(); showToast(`Currency set to ${db.currency}`); });
+    $('setSalary').addEventListener('change', (e) => {
+      const v = Math.abs(parseAmount(e.target.value)) || 0;
+      db.salary = v; save(); e.target.value = centsToInput(v);
+      showToast(v ? `Monthly salary set to ${money(v)}` : 'Monthly salary removed');
+    });
+    $('setStart').addEventListener('change', (e) => {
+      db.startDay = Number(e.target.value);
+      // Re-file each commitment payment under the month its payment date now falls in.
+      db.tx.forEach((t) => { if (t.fid) t.forMonth = periodOf(t.date); });
+      save(); month = thisMonth();
+      showToast(db.startDay === 1 ? 'Months now follow the calendar' : `Months now start on the ${ordinal(db.startDay)}`);
+    });
     $('addCat').addEventListener('click', () => openCat(null));
     $('importCsv').addEventListener('click', () => $('fileCsv').click());
     $('exportCsv').addEventListener('click', exportCsv);
@@ -396,7 +502,7 @@
 
   // ---------- global clicks ----------
   document.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-tx],[data-fixed],[data-pay],[data-go],[data-month],[data-add-fixed],[data-cat]');
+    const el = e.target.closest('[data-tx],[data-fixed],[data-pay],[data-go],[data-month],[data-add-fixed],[data-cat],[data-budget]');
     if (!el || el.closest('.sheet')) return;
     if (el.dataset.pay) return togglePaid(el.dataset.pay);
     if (el.dataset.tx) return openTx(el.dataset.tx);
@@ -405,6 +511,7 @@
     if (el.dataset.month) { month = el.dataset.month; return render(); }
     if ('addFixed' in el.dataset) return openFixed(null);
     if (el.dataset.cat) return openCat(el.dataset.cat);
+    if (el.dataset.budget) return openCat(el.dataset.budget, true);
   });
   function setTab(t) { tab = t; search = ''; render(); window.scrollTo(0, 0); }
   document.querySelectorAll('.tabbar button[data-tab]').forEach((b) => b.addEventListener('click', () => setTab(b.dataset.tab)));
@@ -442,7 +549,7 @@
 
   // Transaction sheet
   let txEditing = null, txType = 'expense', txCat = null;
-  function defaultDateFor(mk) { return mk === thisMonth() ? todayISO() : `${mk}-01`; }
+  function defaultDateFor(mk) { return mk === thisMonth() ? todayISO() : periodStart(mk); }
   function drawTxCats() {
     const list = catsOf(txType);
     if (!list.some((c) => c.id === txCat)) txCat = list[0] && list[0].id;
@@ -450,11 +557,11 @@
       <span>${esc(c.emoji)}</span><small>${esc(c.name)}</small></button>`).join('');
     document.querySelectorAll('#txSheet .segmented button').forEach((b) => b.setAttribute('aria-checked', String(b.dataset.type === txType)));
   }
-  function openTx(id) {
+  function openTx(id, presetCat) {
     const t = id && db.tx.find((x) => x.id === id);
     txEditing = t ? t.id : null;
-    txType = t ? t.type : 'expense';
-    txCat = t ? t.cat : null;
+    txType = t ? t.type : presetCat ? cat(presetCat).type : 'expense';
+    txCat = t ? t.cat : presetCat || null;
     $('txTitle').textContent = t ? 'Edit' : 'Add';
     $('txCur').textContent = currencySymbol();
     $('txAmount').value = t ? centsToInput(t.amount) : '';
@@ -463,7 +570,7 @@
     $('txDelete').hidden = !t;
     const f = t && t.fid && db.fixed.find((x) => x.id === t.fid);
     $('txLinked').hidden = !f;
-    if (f) $('txLinked').textContent = `Payment for “${f.name}” (${monthName(t.forMonth)}). Deleting it marks that month as not paid.`;
+    if (f) $('txLinked').textContent = `Payment for “${f.name}” (${periodName(t.forMonth)}). Deleting it marks that month as not paid.`;
     drawTxCats();
     openSheet($('txSheet'));
     if (!t) setTimeout(() => $('txAmount').focus(), 60);
@@ -478,7 +585,7 @@
     if (txEditing) Object.assign(db.tx.find((x) => x.id === txEditing), data);
     else db.tx.push({ id: uid(), created: Date.now(), ...data });
     save();
-    if (!data.date.startsWith(month)) month = data.date.slice(0, 7);
+    if (!inPeriod(data.date, month)) month = periodOf(data.date);
     closeSheet($('txSheet')); render();
     showToast(txEditing ? 'Saved' : `${txType === 'income' ? 'Income' : 'Expense'} added`);
   });
@@ -502,6 +609,7 @@
     $('fxName').value = b.dataset.sname;
     if (db.cats.some((c) => c.id === b.dataset.scat)) $('fxCat').value = b.dataset.scat;
     $('fxVariable').checked = /Electricity|Water|Credit card/.test(b.dataset.sname);
+    if ($('fxVariable').checked) $('fxAmount').placeholder = 'estimate (optional)';
     $('fxAmount').focus();
   });
   function openFixed(id) {
@@ -526,7 +634,7 @@
   $('fixedForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const amount = Math.abs(parseAmount($('fxAmount').value));
-    if (!amount) { $('fxAmount').focus(); return; }
+    if (!amount && !$('fxVariable').checked) { $('fxAmount').focus(); return; }
     let start = $('fxStart').value || month, end = $('fxEnd').value || '';
     if (end && end < start) end = start;
     const data = {
@@ -570,7 +678,7 @@
     if (f.variable) {
       payingId = id;
       $('payTitle').textContent = `Pay ${f.name}`;
-      $('payInfo').textContent = `For ${monthName(month)}. Enter the amount on this month's bill.`;
+      $('payInfo').textContent = `For ${periodName(month)}. Enter the amount you paid.`;
       $('payCur').textContent = currencySymbol();
       $('payAmount').value = centsToInput(f.amount);
       $('payDate').value = paidDateDefault(f);
@@ -596,30 +704,38 @@
 
   // Category sheet
   let catEditing = null;
-  function openCat(id) {
+  function openCat(id, asBudget) {
     const c = id && db.cats.find((x) => x.id === id);
     catEditing = c ? c.id : null;
-    $('catTitle').textContent = c ? 'Edit category' : 'New category';
+    $('catTitle').textContent = c ? (asBudget ? 'Budget' : 'Edit category') : asBudget ? 'New budget' : 'New category';
     $('catEmoji').value = c ? c.emoji : '';
     $('catName').value = c ? c.name : '';
     $('catType').value = c ? c.type : 'expense';
-    $('catType').disabled = !!c;
+    $('catType').disabled = !!c || !!asBudget;
+    $('catBudget').value = c && c.budget ? centsToInput(c.budget) : '';
+    $('catBudgetRow').hidden = $('catType').value !== 'expense';
+    $('catSpend').hidden = !c || c.type !== 'expense';
     $('catDelete').hidden = !c || catsOf(c.type).length < 2;
     openSheet($('catSheet'));
+    if (asBudget && c) setTimeout(() => $('catBudget').focus(), 60);
   }
+  $('catType').addEventListener('change', () => { $('catBudgetRow').hidden = $('catType').value !== 'expense'; });
+  $('catSpend').addEventListener('click', () => { const id = catEditing; closeSheet($('catSheet')); openTx(null, id); });
   $('catForm').addEventListener('submit', (e) => {
     e.preventDefault();
     const name = $('catName').value.trim();
     if (!name) return;
     const emoji = $('catEmoji').value.trim() || '🏷️';
-    if (catEditing) Object.assign(db.cats.find((x) => x.id === catEditing), { name, emoji });
-    else db.cats.push({ id: uid(), name, emoji, type: $('catType').value });
+    const type = catEditing ? db.cats.find((x) => x.id === catEditing).type : $('catType').value;
+    const budget = type === 'expense' ? Math.abs(parseAmount($('catBudget').value)) || 0 : 0;
+    if (catEditing) Object.assign(db.cats.find((x) => x.id === catEditing), { name, emoji, budget });
+    else db.cats.push({ id: uid(), name, emoji, type, budget });
     save(); closeSheet($('catSheet')); render();
   });
   $('catDelete').addEventListener('click', () => {
     const c = db.cats.find((x) => x.id === catEditing);
     if (!c) return;
-    const fallback = catsOf(c.type).find((x) => x.id !== c.id && /other/i.test(x.name)) || catsOf(c.type).find((x) => x.id !== c.id);
+    const fallback = catsOf(c.type).find((x) => x.id !== c.id && /other|lain/i.test(x.name)) || catsOf(c.type).find((x) => x.id !== c.id);
     const used = db.tx.filter((t) => t.cat === c.id).length + db.fixed.filter((f) => f.cat === c.id).length;
     if (used && !confirm(`${used} item${used === 1 ? '' : 's'} use “${c.name}”. Move them to “${fallback.name}” and delete the category?`)) return;
     const snap = snapshot();
@@ -728,7 +844,9 @@
         if (!c) { c = { id: uid(), name: catName.slice(0, 24), emoji: '🏷️', type }; newCats.push(c); }
         catId = c.id;
       }
-      if (!db.cats.some((c) => c.id === catId) && !newCats.some((c) => c.id === catId)) catId = catsOf(type)[0].id;
+      if (!db.cats.some((c) => c.id === catId) && !newCats.some((c) => c.id === catId)) {
+        catId = (catsOf(type).find((c) => /other|lain/i.test(c.name)) || catsOf(type)[0]).id;
+      }
       added.push({ id: uid(), created: Date.now(), type, amount, cat: catId, note: iNote >= 0 ? String(r[iNote] || '').trim().slice(0, 80) : '', date });
     });
     if (!added.length) return alert(`No rows could be imported (${skipped} skipped). Check that the Date and Amount columns have values.`);
@@ -738,7 +856,7 @@
     db.cats.push(...newCats);
     db.tx.push(...added);
     save();
-    month = added.map((t) => t.date).sort().pop().slice(0, 7);
+    month = periodOf(added.map((t) => t.date).sort().pop());
     setTab('tx');
     showToast(`Imported ${added.length} entries`, restoreSnap(snap));
   }
