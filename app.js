@@ -391,7 +391,11 @@
     const fx = monthFixed(month);
     const bud = monthBudgets(t.tx, month);
     const inc = incomeFor(t);
-    const left = inc ? inc.amount - t.spent - fx.unpaid : 0;
+    // Fixed commitments count in full for the month (paid or not, due yet or not);
+    // everything else spent this month is "other spending".
+    const fixedPaidHere = t.tx.filter((x) => x.type === 'expense' && x.fid && x.forMonth === month).reduce((n, x) => n + x.amount, 0);
+    const otherSpent = t.spent - fixedPaidHere;
+    const left = inc ? inc.amount - fx.total - otherSpent : 0;
     const hasIncome = !!inc;
 
     // spending by category
@@ -413,8 +417,8 @@
         <p class="hero-value ${hasIncome && left < 0 ? 'neg' : ''}">${esc(money(hasIncome ? left : t.spent))}</p>
         <div class="hero-rows">
           <div><span>${inc && inc.expected ? 'Income (expected)' : 'Income'}</span><b>${esc(money(inc ? inc.amount : 0))}</b></div>
-          <div><span>Spent</span><b>${esc(money(t.spent))}</b></div>
-          <div><span>Commitments to pay</span><b>${esc(money(fx.unpaid))}</b></div>
+          <div><span>Fixed commitments${fx.list.length ? `<small>${esc(money(fx.paid))} paid · ${esc(money(fx.unpaid))} to pay</small>` : ''}</span><b>−${esc(money(fx.total))}</b></div>
+          <div><span>Other spending</span><b>−${esc(money(otherSpent))}</b></div>
           ${bud.list.length ? `<div><span>Budgets left to spend</span><b>${esc(money(bud.left))}</b></div>` : ''}
         </div>
         ${hasIncome ? (bud.list.length ? `<p class="hero-hint">Free money after budgets: <b>${esc(money(left - bud.left))}</b></p>` : '')
