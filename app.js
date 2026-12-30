@@ -182,6 +182,7 @@
   function isActive(f, mk) {
     if (f.start && mk < f.start) return false;
     if (f.end && mk > f.end) return false;
+    if (f.loan) { const st = loanState(f); if (st.paidOff && mk > st.paidOff) return false; }
     return f.freq === 'yearly' ? Number(mk.slice(5)) === f.month : true;
   }
   function dueDate(f, mk) {
@@ -189,6 +190,58 @@
     return `${cm}-${pad(Math.min(f.day, daysIn(cm)))}`;
   }
   const paymentFor = (f, mk) => db.tx.find((t) => t.fid === f.id && t.forMonth === mk);
+
+  // ---------- loans ----------
+  // A commitment can be a loan: f.loan = { balance, before, rate (% a year), original }.
+  // `balance` is what was owed when it was typed in; `before` lists the payments that
+  // already existed then. Every other payment lowers it (after a month's interest, if a rate is set).
+  function loanState(f) {
+    const L = f.loan, r = (Number(L.rate) || 0) / 1200;
+    let bal = L.balance || 0, paidOff = null;
+    const before = new Set(L.before || []);
+    db.tx.filter((t) => t.fid === f.id && !before.has(t.id) && !(L.setAt && !L.before && t.created <= L.setAt))
+      .sort((a, b) => (a.forMonth || '').localeCompare(b.forMonth || '') || a.created - b.created)
+      .forEach((t) => {
+        if (bal <= 0) return;
+        bal = Math.round(bal * (1 + r)) - t.amount;
+        if (bal <= 0) paidOff = t.forMonth || periodOf(t.date);
+      });
+    bal = Math.max(0, bal);
+    const now = thisMonth();
+    const pay = fixedAmount(f, now);
+    let n = null; // payments left
+    if (bal === 0) n = 0;
+    else if (pay > 0) {
+      if (!r) n = Math.ceil(bal / pay);
+      else if (bal * r < pay) n = Math.ceil(-Math.log(1 - (r * bal) / pay) / Math.log(1 + r));
+      else n = Infinity;
+    }
+    const first = paymentFor(f, now) ? addMonths(now, 1) : now;
+    const lastMk = n > 0 && isFinite(n) ? addMonths(first, n - 1) : null;
+    const interestLeft = lastMk && r ? Math.max(0, n * pay - bal) : 0;
+    const original = L.original || 0;
+    return { bal, n, lastMk, paidOff, interestLeft, original, pct: original ? Math.min(1, Math.max(0, 1 - bal / original)) : null, rate: Number(L.rate) || 0 };
+  }
+  const loans = () => db.fixed.filter((f) => f.loan);
+  // What a commitment asks for in a month: a loan's last instalment is only what's left.
+  function dueAmount(f, mk) {
+    const amt = fixedAmount(f, mk);
+    if (!f.loan) return amt;
+    const st = loanState(f);
+    const owed = Math.round(st.bal * (1 + st.rate / 1200));
+    return st.bal > 0 && owed < amt ? owed : amt;
+  }
+  function durationText(n) {
+    const y = Math.floor(n / 12), m = n % 12;
+    return [y ? `${y} yr${y > 1 ? 's' : ''}` : '', m ? `${m} mo` : ''].filter(Boolean).join(' ');
+  }
+  function loanLine(f, st) {
+    if (st.n === 0) return 'Paid off 🎉';
+    if (st.n === null) return 'Set the monthly payment to see when it ends';
+    if (!isFinite(st.n)) return 'Payment is too low to cover the interest';
+    const last = parseISO(dueDate(f, st.lastMk)).toLocaleDateString(undefined, { month: 'short', year: 'numeric' });
+    return `${st.n} payment${st.n > 1 ? 's' : ''} left · last ${last} (${durationText(st.n)})`;
+  }
 
   // Amounts can change over time (e.g. a loan instalment after an OPR change).
   // `changes` holds { from: month, amount } entries; the latest one on or before a month applies.
@@ -248,9 +301,9 @@
     const list = db.fixed.filter((f) => isActive(f, mk)).map((f) => ({ f, s: fixedStatus(f, mk) }));
     const order = { overdue: 0, soon: 1, upcoming: 2, paid: 3 };
     list.sort((a, b) => order[a.s.key] - order[b.s.key] || a.f.day - b.f.day);
-    const total = list.reduce((n, x) => n + (x.s.pay ? x.s.pay.amount : fixedAmount(x.f, mk)), 0);
+    const total = list.reduce((n, x) => n + (x.s.pay ? x.s.pay.amount : dueAmount(x.f, mk)), 0);
     const paid = list.filter((x) => x.s.pay).reduce((n, x) => n + x.s.pay.amount, 0);
-    const planned = list.reduce((n, x) => n + fixedAmount(x.f, mk), 0);
+    const planned = list.reduce((n, x) => n + (x.s.pay ? fixedAmount(x.f, mk) : dueAmount(x.f, mk)), 0);
     return { list, total, paid, unpaid: total - paid, planned, paidCount: list.filter((x) => x.s.pay).length };
   }
 
@@ -334,13 +387,14 @@
 
   function fixedRow({ f, s }, compact) {
     const c = cat(f.cat);
-    const shown = s.pay ? s.pay.amount : fixedAmount(f, month);
+    const shown = s.pay ? s.pay.amount : dueAmount(f, month);
     let sub = s.label;
     if (!compact) {
       const when = f.freq === 'yearly' ? `Yearly, ${monthName(`2000-${pad(f.month)}`, { month: 'short' })} ${f.day}` : `Monthly on the ${ordinal(f.day)}`;
       const left = remainingPayments(f, month);
       sub = `${when}${f.end ? ` · ${left} left, ends ${monthName(f.end, { month: 'short', year: 'numeric' })}` : ''}`;
       if (f.acc && f.acc !== mainAcc() && db.accounts.some((a) => a.id === f.acc)) sub += ` · from ${acc(f.acc).name}`;
+      if (f.loan) { const st = loanState(f); sub += st.n === 0 ? ' · loan paid off 🎉' : ` · ${money(st.bal)} left to pay`; }
     }
     return `<div class="row fixed-row ${s.key}">
       <button class="row-hit" data-fixed="${f.id}" aria-label="Edit ${esc(f.name)}"></button>
@@ -386,6 +440,28 @@
     </section>`;
   }
 
+  function loanRow(f) {
+    const st = loanState(f), c = cat(f.cat);
+    return `<button class="row budget-row loan-row ${st.n === 0 ? 'done' : 'ok'}" data-fixed="${f.id}">
+      <span class="ic">${esc(c.emoji)}</span>
+      <span class="main">
+        <span class="bar-top"><span class="title">${esc(f.name)}</span><b>${esc(money(st.bal))} <small>left</small></b></span>
+        ${st.pct != null ? `<span class="bar"><span style="width:${st.pct * 100}%"></span></span>` : ''}
+        <span class="sub">${esc(loanLine(f, st))}${st.pct != null && st.n !== 0 ? ` · ${Math.round(st.pct * 100)}% paid` : ''}</span>
+      </span>
+    </button>`;
+  }
+  function loansCard(seeAll) {
+    const list = loans();
+    if (!list.length) return '';
+    const total = list.reduce((n, f) => n + loanState(f).bal, 0);
+    return `<section class="card">
+      <header class="card-head"><h2>Loans</h2>${seeAll ? '<button class="link" data-go="fixed">See all</button>' : ''}</header>
+      <div class="fx-summary"><div>Total still owed</div><div><b>${esc(money(total))}</b></div></div>
+      <div class="rows">${list.map(loanRow).join('')}</div>
+    </section>`;
+  }
+
   function renderHome() {
     const t = monthTotals(month);
     const fx = monthFixed(month);
@@ -426,6 +502,8 @@
       </section>
 
       ${accountsCard(t)}
+
+      ${loansCard(true)}
 
       <section class="card">
         <header class="card-head"><h2>Fixed commitments</h2><button class="link" data-go="fixed">See all</button></header>
@@ -543,6 +621,14 @@
       : `<div class="card"><p class="empty-text">Payments you make every month, like loans, rent, the babysitter, school fees or the phone bill. Add them once and they appear every month with a <b>Pay</b> button.</p></div>`}
 
       <div class="section-head">
+        <h2>Loans</h2>
+        <span>${loans().length ? `${esc(money(loans().reduce((n, f) => n + loanState(f).bal, 0)))} still owed` : ''}</span>
+        <button class="link" data-add-loan>＋ Add</button>
+      </div>
+      ${loans().length ? `<div class="card rows">${loans().map(loanRow).join('')}</div>`
+      : `<div class="card"><p class="empty-text">Track how much is left on each loan and when it will be paid off. Tap a loan commitment (e.g. RHB) and tick <b>This is a loan</b>, or tap ＋ Add.</p></div>`}
+
+      <div class="section-head">
         <h2>Budgets</h2>
         <span>${bud.list.length ? `${esc(money(bud.spent))} of ${esc(money(bud.total))}` : ''}</span>
         <button class="link" id="addBudget">＋ Add</button>
@@ -637,7 +723,7 @@
 
   // ---------- global clicks ----------
   document.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-tx],[data-fixed],[data-pay],[data-go],[data-month],[data-add-fixed],[data-cat],[data-budget],[data-acc],[data-accfilter],[data-transfer]');
+    const el = e.target.closest('[data-tx],[data-fixed],[data-pay],[data-go],[data-month],[data-add-fixed],[data-cat],[data-budget],[data-acc],[data-accfilter],[data-transfer],[data-add-loan]');
     if (!el || el.closest('.sheet')) return;
     if (el.dataset.pay) return togglePaid(el.dataset.pay);
     if (el.dataset.tx) return openTx(el.dataset.tx);
@@ -645,6 +731,7 @@
     if (el.dataset.go) return setTab(el.dataset.go);
     if (el.dataset.month) { month = el.dataset.month; return render(); }
     if ('addFixed' in el.dataset) return openFixed(null);
+    if ('addLoan' in el.dataset) return openFixed(null, { loan: true });
     if (el.dataset.cat) return openCat(el.dataset.cat);
     if (el.dataset.budget) return openCat(el.dataset.budget, true);
     if (el.dataset.acc) return openAcc(el.dataset.acc);
@@ -774,13 +861,27 @@
     $('fxName').value = b.dataset.sname;
     if (db.cats.some((c) => c.id === b.dataset.scat)) $('fxCat').value = b.dataset.scat;
     $('fxVariable').checked = /Electricity|Water|Credit card/.test(b.dataset.sname);
+    if (/loan/i.test(b.dataset.sname)) { $('fxIsLoan').checked = true; drawLoanFields(); }
     if ($('fxVariable').checked) $('fxAmount').placeholder = 'estimate (optional)';
     $('fxAmount').focus();
   });
-  function openFixed(id) {
+  function drawLoanFields() {
+    const on = $('fxIsLoan').checked;
+    $('fxLoanFields').hidden = !on; $('fxLoanNote').hidden = !on;
+  }
+  $('fxIsLoan').addEventListener('change', () => { drawLoanFields(); if ($('fxIsLoan').checked) setTimeout(() => $('fxLoanBal').focus(), 50); });
+  function openFixed(id, opts = {}) {
     const f = id && db.fixed.find((x) => x.id === id);
     fxEditing = f ? f.id : null;
-    $('fixedTitle').textContent = f ? 'Edit commitment' : 'New commitment';
+    $('fixedTitle').textContent = f ? (f.loan ? 'Edit loan' : 'Edit commitment') : opts.loan ? 'New loan' : 'New commitment';
+    const st = f && f.loan ? loanState(f) : null;
+    $('fxIsLoan').checked = !!(f ? f.loan : opts.loan);
+    $('fxLoanBal').value = st ? centsToInput(st.bal) || '0' : '';
+    $('fxLoanRate').value = f && f.loan && f.loan.rate ? String(f.loan.rate) : '';
+    $('fxLoanOrig').value = f && f.loan && f.loan.original ? centsToInput(f.loan.original) : '';
+    $('fxLoanSummary').hidden = !st;
+    if (st) $('fxLoanSummary').textContent = loanLine(f, st) + (st.interestLeft ? ` · about ${money(st.interestLeft)} interest still to pay` : '');
+    drawLoanFields();
     $('fixedSuggest').hidden = !!f;
     $('fxCat').innerHTML = catsOf('expense').map((c) => `<option value="${c.id}">${esc(c.emoji)} ${esc(c.name)}</option>`).join('');
     $('fxName').value = f ? f.name : '';
@@ -801,6 +902,7 @@
     $('fxEnd').value = f ? f.end : '';
     $('fxVariable').checked = f ? !!f.variable : false;
     $('fxDelete').hidden = !f;
+    if (!f && opts.loan && db.cats.some((c) => c.id === 'loan' || c.id === 'loans')) $('fxCat').value = db.cats.some((c) => c.id === 'loans') ? 'loans' : 'loan';
     openSheet($('fixedSheet'));
   }
   function drawFxHistory(f) {
@@ -838,6 +940,7 @@
     e.preventDefault();
     const amount = Math.abs(parseAmount($('fxAmount').value));
     if (!amount && !$('fxVariable').checked) { $('fxAmount').focus(); return; }
+    if ($('fxIsLoan').checked && isNaN(parseAmount($('fxLoanBal').value))) { $('fxLoanBal').focus(); $('fxLoanBal').placeholder = 'needed for a loan'; return; }
     let start = $('fxStart').value || month, end = $('fxEnd').value || '';
     if (end && end < start) end = start;
     const data = {
@@ -855,6 +958,17 @@
         msg = from === 'all' ? `New amount ${money(amount)} for all months` : `${money(amount)} from ${periodShort(from)} onward`;
       }
     } else db.fixed.push({ id: uid(), created: Date.now(), amount, changes: [], ...data });
+    const f = db.fixed.find((x) => x.id === fxEditing) || db.fixed[db.fixed.length - 1];
+    if ($('fxIsLoan').checked) {
+      const bal = Math.abs(parseAmount($('fxLoanBal').value));
+      const rate = Math.max(0, parseFloat(String($('fxLoanRate').value).replace(',', '.')) || 0);
+      const original = Math.abs(parseAmount($('fxLoanOrig').value)) || 0;
+      const prev = f.loan ? loanState(f).bal : null;
+      if (!f.loan || (!isNaN(bal) && bal !== prev)) {
+        f.loan = { balance: isNaN(bal) ? 0 : bal, before: db.tx.filter((t) => t.fid === f.id).map((t) => t.id) };
+      }
+      Object.assign(f.loan, { rate, original });
+    } else delete f.loan;
     save(); closeSheet($('fixedSheet')); render();
     showToast(msg);
   });
@@ -897,7 +1011,7 @@
       setTimeout(() => { $('payAmount').focus(); $('payAmount').select(); }, 60);
       return;
     }
-    const amt = fixedAmount(f, month);
+    const amt = dueAmount(f, month);
     recordPayment(f, amt, paidDateDefault(f));
     save(); render();
     if (navigator.vibrate) navigator.vibrate(10);

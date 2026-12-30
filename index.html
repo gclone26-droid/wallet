@@ -118,6 +118,14 @@
       </div>
       <div class="history" id="fxHistory" hidden></div>
       <p class="sheet-note" id="fxPaid" hidden><span id="fxPaidText"></span> <button type="button" class="link" id="fxPaidEdit">Change this payment</button></p>
+      <label class="check-row"><input type="checkbox" id="fxIsLoan" /> <span>This is a loan<br><small>See how much is left and when it will be paid off.</small></span></label>
+      <div class="fields" id="fxLoanFields" hidden>
+        <label class="field"><span>Balance owed now</span><input id="fxLoanBal" inputmode="decimal" placeholder="from bank statement" /></label>
+        <label class="field"><span>Interest % / year</span><input id="fxLoanRate" inputmode="decimal" placeholder="optional, e.g. 4.2" /></label>
+        <label class="field"><span>Original loan</span><input id="fxLoanOrig" inputmode="decimal" placeholder="optional" /></label>
+      </div>
+      <p class="sheet-note" id="fxLoanNote" hidden>Type the balance from your latest bank statement or bank app; every <b>Pay</b> after this lowers it. If the balance already includes all interest (e.g. a car loan / hire purchase), leave the interest empty. For a house or personal loan charged on the balance, enter the rate. Add the original loan amount to see a progress bar.</p>
+      <p class="sheet-note loan-summary" id="fxLoanSummary" hidden></p>
       <label class="check-row"><input type="checkbox" id="fxVariable" /> <span>Amount changes each month<br><small>e.g. electricity. You'll be asked for the amount when you pay.</small></span></label>
       <button type="submit" class="btn primary">Save</button>
       <button type="button" class="btn ghost danger" id="fxDelete" hidden>Delete commitment</button>
