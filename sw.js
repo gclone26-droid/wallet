@@ -1,5 +1,5 @@
 // Bump this when you change any app file so phones pick up the new version.
-const CACHE = 'wallet-v7';
+const CACHE = 'wallet-v8';
 const ASSETS = [
   './',
   './index.html',

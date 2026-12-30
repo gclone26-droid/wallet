@@ -120,8 +120,8 @@
       <p class="sheet-note" id="fxPaid" hidden><span id="fxPaidText"></span> <button type="button" class="link" id="fxPaidEdit">Change this payment</button></p>
       <label class="check-row"><input type="checkbox" id="fxIsLoan" /> <span>This is a loan<br><small>See how much is left and when it will be paid off.</small></span></label>
       <div class="fields" id="fxLoanFields" hidden>
-        <label class="field"><span>Balance owed now</span><input id="fxLoanBal" inputmode="decimal" placeholder="from bank statement" /></label>
-        <label class="field"><span>Interest % / year</span><input id="fxLoanRate" inputmode="decimal" placeholder="optional, e.g. 4.2" /></label>
+        <label class="field"><span>Balance owed now</span><input id="fxLoanBal" inputmode="decimal" placeholder="e.g. 45000" /></label>
+        <label class="field"><span>Interest % / year</span><input id="fxLoanRate" inputmode="decimal" placeholder="e.g. 4.2" /></label>
         <label class="field"><span>Original loan</span><input id="fxLoanOrig" inputmode="decimal" placeholder="optional" /></label>
       </div>
       <p class="sheet-note" id="fxLoanNote" hidden>Type the balance from your latest bank statement or bank app; every <b>Pay</b> after this lowers it. If the balance already includes all interest (e.g. a car loan / hire purchase), leave the interest empty. For a house or personal loan charged on the balance, enter the rate. Add the original loan amount to see a progress bar.</p>
@@ -163,6 +163,24 @@
       <button type="button" class="btn secondary" id="catSpend">＋ Add spending here</button>
       <button type="submit" class="btn primary">Save</button>
       <button type="button" class="btn ghost danger" id="catDelete" hidden>Delete category</button>
+      <button type="button" class="btn ghost" data-close>Cancel</button>
+    </form>
+  </div>
+
+  <!-- Quick loan edit -->
+  <div class="sheet-backdrop" id="loanSheet" hidden>
+    <form class="sheet" id="loanForm" role="dialog" aria-modal="true" aria-labelledby="loanTitle" autocomplete="off">
+      <div class="sheet-head"><h2 id="loanTitle">Loan</h2></div>
+      <div class="loan-hero" id="loanHero"></div>
+      <div class="fields">
+        <label class="field wide"><span>Balance owed now</span><input id="lnBal" inputmode="decimal" placeholder="e.g. 45000" /></label>
+        <label class="field wide"><span>Monthly payment</span><input id="lnPay" inputmode="decimal" placeholder="0.00" /></label>
+        <label class="field wide"><span>Interest % / year</span><input id="lnRate" inputmode="decimal" placeholder="empty = none" /></label>
+        <label class="field wide"><span>Original loan</span><input id="lnOrig" inputmode="decimal" placeholder="optional" /></label>
+      </div>
+      <p class="sheet-note">Copy the <b>balance</b> from your bank statement or bank app whenever you like; every <b>Pay</b> after that lowers it. A new monthly payment counts from this month on. Leave interest empty for a car loan / hire purchase.</p>
+      <button type="submit" class="btn primary">Save</button>
+      <button type="button" class="btn secondary" id="loanMore">More settings (name, due date, account…)</button>
       <button type="button" class="btn ghost" data-close>Cancel</button>
     </form>
   </div>

@@ -442,7 +442,7 @@
 
   function loanRow(f) {
     const st = loanState(f), c = cat(f.cat);
-    return `<button class="row budget-row loan-row ${st.n === 0 ? 'done' : 'ok'}" data-fixed="${f.id}">
+    return `<button class="row budget-row loan-row ${st.n === 0 ? 'done' : 'ok'}" data-loan="${f.id}">
       <span class="ic">${esc(c.emoji)}</span>
       <span class="main">
         <span class="bar-top"><span class="title">${esc(f.name)}</span><b>${esc(money(st.bal))} <small>left</small></b></span>
@@ -723,7 +723,7 @@
 
   // ---------- global clicks ----------
   document.addEventListener('click', (e) => {
-    const el = e.target.closest('[data-tx],[data-fixed],[data-pay],[data-go],[data-month],[data-add-fixed],[data-cat],[data-budget],[data-acc],[data-accfilter],[data-transfer],[data-add-loan]');
+    const el = e.target.closest('[data-tx],[data-fixed],[data-pay],[data-go],[data-month],[data-add-fixed],[data-cat],[data-budget],[data-acc],[data-accfilter],[data-transfer],[data-add-loan],[data-loan]');
     if (!el || el.closest('.sheet')) return;
     if (el.dataset.pay) return togglePaid(el.dataset.pay);
     if (el.dataset.tx) return openTx(el.dataset.tx);
@@ -732,6 +732,7 @@
     if (el.dataset.month) { month = el.dataset.month; return render(); }
     if ('addFixed' in el.dataset) return openFixed(null);
     if ('addLoan' in el.dataset) return openFixed(null, { loan: true });
+    if (el.dataset.loan) return openLoan(el.dataset.loan);
     if (el.dataset.cat) return openCat(el.dataset.cat);
     if (el.dataset.budget) return openCat(el.dataset.budget, true);
     if (el.dataset.acc) return openAcc(el.dataset.acc);
@@ -760,7 +761,7 @@
   const restoreSnap = (s) => () => { const keep = month; db = JSON.parse(s); setupFormat(); month = keep; };
 
   // ---------- sheets ----------
-  const sheets = ['txSheet', 'fixedSheet', 'paySheet', 'catSheet', 'accSheet'].map($);
+  const sheets = ['txSheet', 'fixedSheet', 'paySheet', 'catSheet', 'accSheet', 'loanSheet'].map($);
   function openSheet(el) { el.hidden = false; document.body.classList.add('sheet-open'); }
   function closeSheet(el) {
     el.hidden = true;
@@ -1092,6 +1093,45 @@
     save(); closeSheet($('catSheet')); render();
     showToast(`“${c.name}” deleted`, restoreSnap(snap));
   });
+
+  // Quick loan sheet: just the numbers that matter for a loan.
+  let loanEditing = null;
+  function openLoan(id) {
+    const f = db.fixed.find((x) => x.id === id);
+    if (!f || !f.loan) return openFixed(id);
+    loanEditing = id;
+    const st = loanState(f);
+    $('loanTitle').textContent = f.name;
+    $('loanHero').innerHTML = `<div class="lbl">Still owed</div>
+      <div class="big">${esc(money(st.bal))}</div>
+      ${st.pct != null ? `<span class="bar"><span style="width:${st.pct * 100}%"></span></span>` : ''}
+      <p>${esc(loanLine(f, st))}${st.pct != null && st.n !== 0 ? ` · ${Math.round(st.pct * 100)}% paid` : ''}</p>
+      ${st.interestLeft ? `<p>About ${esc(money(st.interestLeft))} interest still to pay</p>` : ''}`;
+    $('lnBal').value = centsToInput(st.bal) || '0';
+    $('lnPay').value = centsToInput(fixedAmount(f, thisMonth()));
+    $('lnRate').value = f.loan.rate ? String(f.loan.rate) : '';
+    $('lnOrig').value = f.loan.original ? centsToInput(f.loan.original) : '';
+    openSheet($('loanSheet'));
+  }
+  $('loanForm').addEventListener('submit', (e) => {
+    e.preventDefault();
+    const f = db.fixed.find((x) => x.id === loanEditing);
+    if (!f) return;
+    const bal = Math.abs(parseAmount($('lnBal').value));
+    const pay = Math.abs(parseAmount($('lnPay').value));
+    if (isNaN(bal)) { $('lnBal').focus(); return; }
+    if (!pay) { $('lnPay').focus(); return; }
+    const snap = snapshot();
+    if (bal !== loanState(f).bal) f.loan = { ...f.loan, balance: bal, before: db.tx.filter((t) => t.fid === f.id).map((t) => t.id) };
+    delete f.loan.setAt;
+    f.loan.rate = Math.max(0, parseFloat(String($('lnRate').value).replace(',', '.')) || 0);
+    f.loan.original = Math.abs(parseAmount($('lnOrig').value)) || 0;
+    // A new monthly payment applies from this month on; earlier months keep the old one.
+    if (pay !== fixedAmount(f, thisMonth())) setAmountFrom(f, 'amount', 'changes', pay, thisMonth(), f.start);
+    save(); closeSheet($('loanSheet')); render();
+    showToast(`“${f.name}” updated`, restoreSnap(snap));
+  });
+  $('loanMore').addEventListener('click', () => { const id = loanEditing; closeSheet($('loanSheet')); openFixed(id); });
 
   // Account sheet
   let accEditing = null;
